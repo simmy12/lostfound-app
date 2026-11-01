@@ -9,7 +9,7 @@ const adminRoutes = require("./routes/admin");
 const app = express();
 // CLIENT_ORIGIN restricts CORS to the deployed client's origin; unset (local dev) allows all.
 app.use(cors(process.env.CLIENT_ORIGIN ? { origin: process.env.CLIENT_ORIGIN } : undefined));
-app.use(express.json());
+app.use(express.json({ limit: "8mb" })); // reports may carry up to 2 photos (resized in the browser)
 
 app.use("/api", catalogRoutes);
 app.use("/api", reportsRoutes);

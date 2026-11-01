@@ -46,7 +46,8 @@ function Modal({ title, onClose, children, wide }) {
 
 // full detail of a single report: item, every answer, contact, free text, and its links
 // an answer as shown to the rep: the picked value with its follow-up (e.g. "שם (משה)"), or the free text
-const answerText = (a) => (a.value ? (a.free_text ? `${a.value} (${a.free_text})` : a.value) : formatAnswerValue(a.attribute_name, a.free_text));
+const answerText = (a) =>
+  a.value ? (a.free_text ? `${a.value} (${a.free_text})` : a.value) : formatAnswerValue(a.input_type === "date" ? "תאריך" : a.attribute_name, a.free_text);
 
 function ReportDetail({ r }) {
   if (!r) return <p className="muted">טוען...</p>;
@@ -61,8 +62,8 @@ function ReportDetail({ r }) {
         <span className="item-tag">{r.status}</span>
       </div>
       <LinkBadges r={r} />
-      {r.answers?.map((a) => (
-        <div className="sum-row" key={a.attribute_id}>
+      {r.answers?.map((a, i) => (
+        <div className="sum-row" key={i}>
           <span className="sum-k">{a.attribute_name}</span>
           <span>{answerText(a) || "—"}</span>
         </div>
@@ -73,13 +74,26 @@ function ReportDetail({ r }) {
           <span>{[r.free_text, r.note].filter(Boolean).join(" · ")}</span>
         </div>
       )}
-      {(r.contact_name || r.contact_phone || r.contact_phone2 || r.contact_email) && (
+      {r.photo_ids?.length > 0 && (
+        <div className="sum-row">
+          <span className="sum-k">תמונות</span>
+          <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {r.photo_ids.map((pid) => (
+              <a key={pid} href={api.photoUrl(r.id, pid)} target="_blank" rel="noreferrer" title="פתיחה בגודל מלא">
+                <img src={api.photoUrl(r.id, pid)} alt="תמונת הפריט" className="rep-photo" />
+              </a>
+            ))}
+          </span>
+        </div>
+      )}
+      {(r.contact_name || r.contact_phone || r.contact_phone2 || r.contact_email || r.extra_contacts?.length > 0) && (
         <>
           <div className="divider" />
           {r.contact_name && <div className="sum-row"><span className="sum-k">שם</span><span>{r.contact_name}</span></div>}
           {r.contact_phone && <div className="sum-row"><span className="sum-k">טלפון</span><span dir="ltr">{r.contact_phone}</span></div>}
           {r.contact_phone2 && <div className="sum-row"><span className="sum-k">טלפון נוסף</span><span dir="ltr">{r.contact_phone2}</span></div>}
           {r.contact_email && <div className="sum-row"><span className="sum-k">אימייל</span><span>{r.contact_email}</span></div>}
+          {r.extra_contacts?.map((c) => <div className="sum-row" key={c.label}><span className="sum-k">{c.label}</span><span>{c.value}</span></div>)}
         </>
       )}
       <div className="sum-row"><span className="sum-k">תאריך דיווח</span><span>{new Date(r.created_at).toLocaleDateString("he-IL")}</span></div>

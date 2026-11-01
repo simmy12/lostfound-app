@@ -5,7 +5,8 @@ const asyncHandler = require("../lib/asyncHandler");
 const router = express.Router();
 
 const MAX_LINKED = 4;
-const MAX_CONTENTS = 5; // "what was inside it?" allows one more than the other linked lists
+const MAX_CONTENTS = 5;
+const MAX_PHOTOS = 2; // "what was inside it?" allows one more than the other linked lists
 
 function parseId(req, res, name = "id") {
   const id = Number(req.params[name]);
@@ -26,7 +27,10 @@ function parseId(req, res, name = "id") {
 //     // inside something) — container.contents (up to 3) are other items found in that same
 //     // container besides the main item, since it already fills one of the container's 4 slots
 //   nearby:    [{ item_id, item_answers }, ...],   // up to 4 — items found/lost nearby
-//   units:     [item_answers, ...] }  // multi-unit items (e.g. rings): units 2..N of the same item,
+//   units:     [item_answers, ...],
+//   photos:    [{ mime, data }] — up to 2, base64 (resized in the browser), main report only
+//   contact_values: { [contact_field_id]: text } — admin-added "פרטי קשר" fields
+//   }  // multi-unit items (e.g. rings): units 2..N of the same item,
 //     // each its own report with its own description, linked to the main one like "nearby"
 //
 // contents/container/nearby each become their own independent report, sharing the main report's
@@ -48,6 +52,8 @@ router.post("/reports", asyncHandler(async (req, res) => {
     container = null,
     nearby = [],
     units = [],
+    photos = [],
+    contact_values = {},
   } = req.body;
 
   if (!["lost", "found"].includes(type) || !item_id) {
@@ -84,6 +90,18 @@ router.post("/reports", asyncHandler(async (req, res) => {
     }
 
     const mainReportId = await insertReport(item_id, item_answers, other_item_text);
+
+    for (const p of photos.slice(0, MAX_PHOTOS)) {
+      if (!/^image\/(jpeg|png|webp)$/.test(p.mime || "") || !p.data) continue;
+      await client.query(`INSERT INTO report_photos (report_id, mime, data) VALUES ($1, $2, $3)`, [mainReportId, p.mime, Buffer.from(p.data, "base64")]);
+    }
+    for (const [fieldId, value] of Object.entries(contact_values)) {
+      if (!(value || "").trim()) continue;
+      await client.query(
+        `INSERT INTO report_contact_values (report_id, field_id, value) SELECT $1, id, $3 FROM contact_fields WHERE id = $2 AND column_name IS NULL`,
+        [mainReportId, Number(fieldId), value.trim()]
+      );
+    }
 
     for (const c of contents.slice(0, MAX_CONTENTS)) {
       const contentReportId = await insertReport(c.item_id, c.item_answers || []);
@@ -272,7 +290,19 @@ router.get("/reports/:id", asyncHandler(async (req, res) => {
     [id]
   );
   const links = await linksFor([id]);
-  res.json({ ...r.rows[0], answers: values.rows, ...links.get(id) });
+  const photos = await pool.query(`SELECT id FROM report_photos WHERE report_id = $1 ORDER BY id`, [id]);
+  const contacts = await pool.query(
+    `SELECT f.label, v.value FROM report_contact_values v JOIN contact_fields f ON f.id = v.field_id
+     WHERE v.report_id = $1 ORDER BY f.display_order`,
+    [id]
+  );
+  res.json({ ...r.rows[0], answers: values.rows, photo_ids: photos.rows.map((p) => p.id), extra_contacts: contacts.rows, ...links.get(id) });
+}));
+
+router.get("/reports/:id/photos/:photoId", asyncHandler(async (req, res) => {
+  const r = await pool.query(`SELECT mime, data FROM report_photos WHERE id = $1 AND report_id = $2`, [req.params.photoId, req.params.id]);
+  if (!r.rows.length) return res.status(404).end();
+  res.set("Content-Type", r.rows[0].mime).set("Cache-Control", "private, max-age=86400").send(r.rows[0].data);
 }));
 
 // ---- matches, computed on demand ----
@@ -292,10 +322,13 @@ async function computeMatches(reportId) {
      JOIN attributes a ON a.id = ia.attribute_id WHERE ia.item_id = $1
      UNION ALL
      SELECT ua.attribute_id, ua.weight, a.input_type FROM universal_attributes ua
-     JOIN attributes a ON a.id = ua.attribute_id`,
+     JOIN attributes a ON a.id = ua.attribute_id
+     UNION ALL
+     SELECT a.id, a.followup_weight, a.input_type FROM attributes a WHERE a.parent_value_id IS NOT NULL`,
     [base.item_id]
   );
   const weightByAttr = new Map(weightsR.rows.map((w) => [w.attribute_id, w.weight]));
+  const dateAttrs = new Set(weightsR.rows.filter((w) => w.input_type === "date").map((w) => w.attribute_id));
 
   // attribute_id -> Set of value tokens ("v:<id>" for a picked value, "t:<text>" for free text)
   async function valuesFor(rid) {
@@ -321,6 +354,21 @@ async function computeMatches(reportId) {
     return false;
   }
 
+  // dates are an exact day ("t:2026-10-30") or a range ("t:2026-08-01..2026-10-15"): two answers
+  // match when their days overlap (an exact day inside a range, or two overlapping ranges)
+  function dateSpan(token) {
+    const m = /^t:(\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?$/.exec(token);
+    return m ? [m[1], m[2] || m[1]] : null;
+  }
+  function datesMatch(baseSet, candSet) {
+    if (!candSet) return false;
+    for (const a of baseSet) for (const b of candSet) {
+      const x = dateSpan(a), y = dateSpan(b);
+      if (x && y && x[0] <= y[1] && y[0] <= x[1]) return true;
+    }
+    return false;
+  }
+
   const baseValues = await valuesFor(reportId);
   const results = [];
   for (const cand of candidatesR.rows) {
@@ -331,7 +379,8 @@ async function computeMatches(reportId) {
       const baseSet = baseValues.get(attrId);
       if (!baseSet || !baseSet.size) continue;
       possible += weight;
-      if (attrMatches(baseSet, candValues.get(attrId))) earned += weight;
+      const matches = dateAttrs.has(attrId) ? datesMatch : attrMatches;
+      if (matches(baseSet, candValues.get(attrId))) earned += weight;
     }
     const score = possible > 0 ? Math.round((earned / possible) * 100) : 0;
     results.push({ report_id: cand.id, score });

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { formatAnswerValue } from "../format";
 import { ISRAELI_CITIES } from "../cities";
-import { hebrewCalendar, hebrewLabel } from "../hebrewDate";
+import { gematria, hebrewParts } from "../hebrewDate";
 
 const STEPS = ["פריט", "פרטים", "מיקום ותאריך", "סיכום"];
 const MAX_LINKED = 4;
@@ -99,50 +99,118 @@ function detailText(d) {
   return (d.text || "").trim();
 }
 
-// Event date, entered on the Gregorian or the Hebrew calendar — whichever the reporter prefers.
-// Either way it's saved as one ISO date, so reports entered either way match each other; the
-// other calendar is shown underneath so the reporter can check it.
+// ---- date questions: a month calendar, Gregorian or Hebrew, for an exact day or a range ----
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const dateOf = (iso) => new Date(iso + "T12:00:00");
+const addDays = (iso, n) => { const d = dateOf(iso); d.setDate(d.getDate() + n); return isoOf(d); };
+const addMonths = (iso, n) => { const d = dateOf(iso); d.setMonth(d.getMonth() + n); return isoOf(d); };
+const todayIso = () => isoOf(new Date());
+const WEEKDAYS = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
+const MAX_RANGE_MONTHS = 3;
+
+// the days of the month containing `cursor` — a Gregorian month, or the Hebrew month around it
+function monthDays(cursor, hebrew) {
+  if (!hebrew) {
+    const d = dateOf(cursor);
+    const first = new Date(d.getFullYear(), d.getMonth(), 1, 12);
+    const days = [];
+    for (let x = new Date(first); x.getMonth() === first.getMonth(); x.setDate(x.getDate() + 1)) days.push(isoOf(x));
+    return { title: first.toLocaleDateString("he-IL", { month: "long", year: "numeric" }), days };
+  }
+  let start = cursor;
+  while (hebrewParts(start).day !== 1) start = addDays(start, -1);
+  const { month, year } = hebrewParts(start);
+  const days = [];
+  for (let x = start; hebrewParts(x).month === month; x = addDays(x, 1)) days.push(x);
+  return { title: `${month} ${gematria(year)}`, days };
+}
+
+function Calendar({ hebrew, from, to, onPick }) {
+  const [cursor, setCursor] = useState(from || todayIso());
+  const { title, days } = monthDays(cursor, hebrew);
+  const max = todayIso();
+  const lead = dateOf(days[0]).getDay(); // weeks start on Sunday
+  const inRange = (iso) => from && to && iso >= from && iso <= to;
+  return (
+    <div className="cal">
+      <div className="cal-head">
+        <button type="button" className="btn btn-sm" onClick={() => setCursor(addDays(days[0], -1))}>→</button>
+        <b>{title}</b>
+        <button type="button" className="btn btn-sm" disabled={days[days.length - 1] >= max} onClick={() => setCursor(addDays(days[days.length - 1], 1))}>←</button>
+      </div>
+      <div className="cal-grid">
+        {WEEKDAYS.map((w) => <div key={w} className="cal-wd">{w}</div>)}
+        {Array.from({ length: lead }, (_, i) => <div key={"b" + i} />)}
+        {days.map((iso) => {
+          const label = hebrew ? gematria(hebrewParts(iso).day) : dateOf(iso).getDate();
+          const sel = iso === from || iso === to;
+          return (
+            <button
+              type="button"
+              key={iso}
+              disabled={iso > max}
+              className={"cal-day" + (sel ? " sel" : inRange(iso) ? " in" : "") + (iso === max ? " today" : "")}
+              onClick={() => onPick(iso)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Like Nedarim Plus: first "exact date known" or "a range of up to 3 months", then the calendar.
+// Saved as one ISO day ("2026-10-30") or a range ("2026-08-01..2026-10-15") — the same in both
+// calendars, so matching compares days (overlapping ranges match).
 function DateField({ value, onChange }) {
-  const [calendar, setCalendar] = useState(value?.calendar || "gregorian");
-  const iso = value?.free_text || "";
-  const cal = calendar === "hebrew" ? hebrewCalendar() : null;
-  const hp = iso && cal ? (() => {
-    for (const y of cal) for (const m of y.months) for (const d of m.days) if (d.iso === iso) return { y, m, d };
-    return null;
-  })() : null;
-  const [hy, setHy] = useState(null);
-  const [hm, setHm] = useState(null);
-  const yearObj = cal && (cal.find((y) => y.year === (hp?.y.year ?? hy)) || null);
-  const monthObj = yearObj && (yearObj.months.find((m) => m.name === (hp?.m.name ?? hm)) || null);
+  const [mode, setMode] = useState(value?.date_mode || null); // "exact" | "range"
+  const [hebrew, setHebrew] = useState(value?.calendar === "hebrew");
+  const [pendingFrom, setPendingFrom] = useState(null);
+  const [error, setError] = useState(null);
+  const raw = value?.free_text || "";
+  const [from, to] = raw.includes("..") ? raw.split("..") : [raw || null, null];
+  const save = (text, m = mode) => onChange(text, hebrew ? "hebrew" : "gregorian", m);
+
+  function pick(iso) {
+    setError(null);
+    if (mode === "exact") return save(iso);
+    if (!pendingFrom) {
+      setPendingFrom(iso);
+      return save("");
+    }
+    const [a, b] = iso < pendingFrom ? [iso, pendingFrom] : [pendingFrom, iso];
+    if (b > addMonths(a, MAX_RANGE_MONTHS)) return setError("הטווח ארוך משלושה חודשים — נא לצמצם.");
+    setPendingFrom(null);
+    save(a === b ? a : `${a}..${b}`);
+  }
 
   return (
     <div>
-      <div className="opts" style={{ marginBottom: 8 }}>
-        <button type="button" className={"opt-btn" + (calendar === "gregorian" ? " sel" : "")} onClick={() => setCalendar("gregorian")}>תאריך לועזי</button>
-        <button type="button" className={"opt-btn" + (calendar === "hebrew" ? " sel" : "")} onClick={() => setCalendar("hebrew")}>תאריך עברי</button>
-      </div>
-      {calendar === "gregorian" ? (
-        <input type="date" value={iso} max={new Date().toISOString().slice(0, 10)} onChange={(e) => onChange(e.target.value, "gregorian")} />
-      ) : (
-        <div className="hebrew-date">
-          <select value={hp?.d.day ?? ""} disabled={!monthObj} onChange={(e) => onChange(monthObj.days.find((d) => d.day === Number(e.target.value))?.iso || "", "hebrew")}>
-            <option value="">יום</option>
-            {monthObj?.days.map((d) => <option key={d.day} value={d.day}>{d.label}</option>)}
-          </select>
-          <select value={hp?.m.name ?? hm ?? ""} disabled={!yearObj} onChange={(e) => { setHy(yearObj.year); setHm(e.target.value); onChange("", "hebrew"); }}>
-            <option value="">חודש</option>
-            {yearObj?.months.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
-          </select>
-          <select value={hp?.y.year ?? hy ?? ""} onChange={(e) => { setHy(Number(e.target.value)); setHm(null); onChange("", "hebrew"); }}>
-            <option value="">שנה</option>
-            {cal.map((y) => <option key={y.year} value={y.year}>{y.label}</option>)}
-          </select>
-        </div>
-      )}
-      {iso && (
-        <p className="muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
-          {calendar === "hebrew" ? `בלועזי: ${new Date(iso + "T12:00:00").toLocaleDateString("he-IL")}` : `בעברי: ${hebrewLabel(iso)}`}
-        </p>
+      <label className="radio-line">
+        <input type="radio" checked={mode === "exact"} onChange={() => { setMode("exact"); setPendingFrom(null); save("", "exact"); }} />
+        ידוע תאריך מדויק
+      </label>
+      <label className="radio-line">
+        <input type="radio" checked={mode === "range"} onChange={() => { setMode("range"); setPendingFrom(null); save("", "range"); }} />
+        לא ידוע תאריך מדויק ורצוני לציין טווח משוער שלא יעלה על שלושה חודשים (נא לצמצם ככל הניתן)
+      </label>
+      {mode && (
+        <>
+          <div className="opts" style={{ margin: "8px 0" }}>
+            <button type="button" className={"opt-btn" + (!hebrew ? " sel" : "")} onClick={() => setHebrew(false)}>לוח לועזי</button>
+            <button type="button" className={"opt-btn" + (hebrew ? " sel" : "")} onClick={() => setHebrew(true)}>לוח עברי</button>
+          </div>
+          {mode === "range" && (
+            <p className="muted" style={{ margin: "0 0 6px", fontSize: 13 }}>
+              {pendingFrom ? "עכשיו בחרו את תאריך הסיום" : "בחרו את תאריך ההתחלה ואז את תאריך הסיום"}
+            </p>
+          )}
+          <Calendar key={hebrew ? "h" : "g"} hebrew={hebrew} from={pendingFrom || from} to={pendingFrom ? null : to} onPick={pick} />
+          {error && <p className="err-text" style={{ margin: "6px 0 0" }}>{error}</p>}
+          {raw && <p style={{ margin: "8px 0 0", fontWeight: 600 }}>נבחר: {formatAnswerValue("תאריך", raw)}</p>}
+        </>
       )}
     </div>
   );
@@ -175,12 +243,112 @@ function CityField({ attr, value, onChange }) {
   );
 }
 
+// Up to MAX_PHOTOS photos of the item, shrunk in the browser (max 1280px, JPEG) before upload.
+const MAX_PHOTOS = 2;
+function shrinkImage(file, maxSide = 1280) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const url = canvas.toDataURL("image/jpeg", 0.82);
+      URL.revokeObjectURL(img.src);
+      resolve({ mime: "image/jpeg", data: url.split(",")[1], preview: url });
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function PhotoPicker({ photos, setPhotos }) {
+  const [error, setError] = useState(null);
+  async function add(e) {
+    setError(null);
+    const files = [...e.target.files].slice(0, MAX_PHOTOS - photos.length);
+    e.target.value = "";
+    try {
+      const shrunk = await Promise.all(files.map((f) => shrinkImage(f)));
+      setPhotos((p) => [...p, ...shrunk].slice(0, MAX_PHOTOS));
+    } catch {
+      setError("לא הצלחנו לקרוא את הקובץ. נא לבחור תמונה (JPG/PNG).");
+    }
+  }
+  return (
+    <div className="q-block">
+      <label>תמונות של הפריט (לא חובה, עד {MAX_PHOTOS})</label>
+      <div className="photo-row">
+        {photos.map((p, i) => (
+          <div className="photo-thumb" key={i}>
+            <img src={p.preview} alt={`תמונה ${i + 1}`} />
+            <button type="button" className="btn btn-sm" onClick={() => setPhotos((all) => all.filter((_, j) => j !== i))}>✕ הסר</button>
+          </div>
+        ))}
+        {photos.length < MAX_PHOTOS && (
+          <label className="photo-add">
+            📷 הוספת תמונה
+            <input type="file" accept="image/*" multiple onChange={add} style={{ display: "none" }} />
+          </label>
+        )}
+      </div>
+      {error && <p className="err-text">{error}</p>}
+    </div>
+  );
+}
+
+const isValidEmail = (t) => !t || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t.trim());
+// whether a contact field's value is acceptable (problem text, or null when fine)
+function contactProblem(field, text) {
+  const t = (text || "").trim();
+  if (field.required && !t) return "שדה חובה";
+  if (field.field_type === "tel" && !isValidPhone(t)) return "מספר טלפון לא תקין";
+  if (field.field_type === "email" && !isValidEmail(t)) return "כתובת אימייל לא תקינה";
+  return null;
+}
+
 // value shapes stored in an `answers` map (attribute_id -> value):
 //   choice:           { attribute_id, value_ids: [...] (max maxPicks), isOther?, free_text?, details?: {valueId: detail} }
 //   strict yes/no:    { attribute_id, value_id? , isOther?, free_text? }
 //   text/number/date: { attribute_id, free_text }  (date also: calendar — "gregorian" | "hebrew")
 //   city:             { attribute_id, cities: [...], free_text: cities joined (for display/required checks) }
-function AttributeField({ attr, value, onChange }) {
+// The follow-up questions of the answers picked in a question (asked only while that answer is
+// picked). allAnswers/onAnswer are the whole answers map and its setter, since a follow-up is a
+// question of its own; its answer remembers parent_value_id so it's dropped if the answer is unpicked.
+function Followups({ values, pickedIds, allAnswers, onAnswer }) {
+  if (!allAnswers) return null;
+  const fus = values.filter((v) => pickedIds.includes(v.id)).flatMap((v) => (v.followups || []).map((fu) => ({ fu, parent: v.id })));
+  if (!fus.length) return null;
+  return (
+    <div className="followup-box">
+      {fus.map(({ fu, parent }) => (
+        <QuestionBlock key={fu.id} attr={fu} answered={isAnswered(fu, allAnswers[fu.id])}>
+          <div className="q-label">↳ {attrLabel(fu)}{fu.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
+          <AttributeField attr={fu} value={allAnswers[fu.id]} onChange={(a) => onAnswer({ ...a, parent_value_id: parent })} />
+        </QuestionBlock>
+      ))}
+    </div>
+  );
+}
+
+// every follow-up question currently showing (its answer is picked), for required/"אחר" checks
+function activeFollowups(attrs, answers) {
+  const picked = pickedValueIds(answers);
+  return attrs.flatMap((a) => (a.values || []).filter((v) => picked.has(v.id)).flatMap((v) => v.followups || []));
+}
+
+function pickedValueIds(answers) {
+  const ids = new Set();
+  for (const a of Object.values(answers)) {
+    if (!a) continue;
+    for (const id of a.value_ids || []) ids.add(id);
+    if (a.value_id != null) ids.add(a.value_id);
+  }
+  return ids;
+}
+
+function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
   const showErrors = useContext(ShowErrors);
   const [search, setSearch] = useState("");
   const otherCls = showErrors && !(value?.free_text || "").trim() ? "input-err" : undefined;
@@ -200,6 +368,7 @@ function AttributeField({ attr, value, onChange }) {
             </button>
           ))}
         </div>
+        <Followups values={attr.values} pickedIds={value?.value_id != null ? [value.value_id] : []} allAnswers={allAnswers} onAnswer={onAnswer} />
       </div>
     );
   }
@@ -259,6 +428,7 @@ function AttributeField({ attr, value, onChange }) {
             onChange={(d) => onChange({ ...value, attribute_id: attr.id, value_ids: selected, details: { ...(value?.details || {}), [v.id]: d } })}
           />
         ))}
+        <Followups values={attr.values} pickedIds={selected} allAnswers={allAnswers} onAnswer={onAnswer} />
         {isOther && (
           <input
             type="text"
@@ -280,8 +450,13 @@ function AttributeField({ attr, value, onChange }) {
       />
     );
   }
-  if (attr.name.includes("תאריך")) {
-    return <DateField value={value} onChange={(iso, calendar) => onChange({ attribute_id: attr.id, free_text: iso, calendar })} />;
+  if (attr.input_type === "date" || attr.name.includes("תאריך")) {
+    return (
+      <DateField
+        value={value}
+        onChange={(text, calendar, date_mode) => onChange({ attribute_id: attr.id, free_text: text, calendar, date_mode, parent_value_id: value?.parent_value_id })}
+      />
+    );
   }
   if (attr.name === "עיר") {
     return <CityField attr={attr} value={value} onChange={onChange} />;
@@ -299,8 +474,10 @@ function AttributeField({ attr, value, onChange }) {
 // the backend expects — one row per selected value for multi-select attributes.
 function flattenAnswers(answers) {
   const out = [];
+  const picked = pickedValueIds(answers);
   for (const a of Object.values(answers)) {
     if (!a) continue;
+    if (a.parent_value_id && !picked.has(a.parent_value_id)) continue;
     if (a.cities) {
       for (const c of a.cities.map((x) => x.trim()).filter(Boolean)) out.push({ attribute_id: a.attribute_id, free_text: c });
     } else if (a.value_ids) {
@@ -576,7 +753,13 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
         {item && itemAttrs.map((attr, i) => (
           <div className="q-block" key={attr.id}>
             <div className="q-label"><span className="q-num">{i + 1}</span>{attrLabel(attr)}</div>
-            <AttributeField attr={attr} value={answers[attr.id]} onChange={(a) => setAnswers((p) => ({ ...p, [attr.id]: a }))} />
+            <AttributeField
+              attr={attr}
+              value={answers[attr.id]}
+              onChange={(a) => setAnswers((p) => ({ ...p, [attr.id]: a }))}
+              allAnswers={answers}
+              onAnswer={(a) => setAnswers((p) => ({ ...p, [a.attribute_id]: a }))}
+            />
           </div>
         ))}
         {item && !itemAttrs.length && <p className="muted">לפריט זה אין שאלות נוספות.</p>}
@@ -620,23 +803,12 @@ function LinkedItemsList({ title, prompt, hint, items, setItems, categories, con
   return (
     <div className="q-block">
       <div className="q-label">{prompt}</div>
-      {asking == null && (
-        <div className="opts">
-          <button type="button" className="opt-btn" onClick={answerYes}>כן</button>
-          <button type="button" className="opt-btn" onClick={() => { setAsking(false); setItems([]); }}>לא</button>
-        </div>
-      )}
-      {asking === false && (
-        <div className="opts">
-          <button type="button" className="opt-btn sel" onClick={() => setAsking(null)}>לא</button>
-          <button type="button" className="opt-btn" onClick={answerYes}>כן</button>
-        </div>
-      )}
+      <div className="opts" style={{ marginBottom: 6 }}>
+        <button type="button" className={"opt-btn" + (asking === true ? " sel" : "")} onClick={asking === true ? () => { setAsking(null); setItems([]); } : answerYes}>כן</button>
+        <button type="button" className={"opt-btn" + (asking === false ? " sel" : "")} onClick={() => { setAsking(asking === false ? null : false); setItems([]); }}>לא</button>
+      </div>
       {asking === true && (
         <>
-          <div className="opts" style={{ marginBottom: 6 }}>
-            <button type="button" className="opt-btn sel" onClick={() => { setAsking(false); setItems([]); }}>כן</button>
-          </div>
           {hint && <p className="muted" style={{ marginTop: 0 }}>{hint}</p>}
           {items.map((it, i) => (
             <SubReportPicker
@@ -682,6 +854,9 @@ export default function CitizenWizard({ repMode = false }) {
   const [otherItemText, setOtherItemText] = useState(""); // mandatory when itemMeta.is_other_placeholder
   const [freeText, setFreeText] = useState(""); // "תיאור נוסף/הערה" — one combined field
   const [contact, setContact] = useState({ contact_name: "", contact_phone: "", contact_phone2: "", contact_email: "" });
+  const [contactFields, setContactFields] = useState([]); // the "פרטי קשר" fields, as the admin set them up
+  const [contactExtra, setContactExtra] = useState({}); // answers of admin-added contact fields: field id -> text
+  const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(null);
   const [showErrors, setShowErrors] = useState(false);
 
@@ -693,6 +868,7 @@ export default function CitizenWizard({ repMode = false }) {
 
   useEffect(() => { api.getCategories().then(setCategories); }, []);
   useEffect(() => { api.getUniversalAttributes().then(setUniversalAttrs); }, []);
+  useEffect(() => { api.getContactFields().then(setContactFields); }, []);
   useEffect(() => {
     if (item) {
       api.getItemAttributes(item.id).then(setItemAttrs);
@@ -717,15 +893,26 @@ export default function CitizenWizard({ repMode = false }) {
   // blocks "המשך": an "אחר" picked but not typed in, or an admin-marked-required question left unanswered
   const multiUnit = !!itemMeta?.multi_unit && !!itemMeta.units_prompt && unitCount > 1;
   const extraUnits = multiUnit ? Array.from({ length: unitCount - 1 }, (_, i) => unitAnswers[i] || {}) : [];
-  const unitIncomplete = (ans) => itemAttrs.some((a) => isOtherIncomplete(ans[a.id]) || (a.required && !isAnswered(a, ans[a.id])));
+  const unitIncomplete = (ans) =>
+    [...itemAttrs, ...activeFollowups(itemAttrs, ans)].some((a) => isOtherIncomplete(ans[a.id]) || (a.required && !isAnswered(a, ans[a.id])));
+  // answered "yes" to "was it inside something?" / "items nearby?" but left a picker empty
+  const linkedMissing = containerItems.some((c) => !c.value) || nearbyItems.some((n) => !n.value);
+  const setUnitAnswer = (u) => (u === 0 ? setAnswer : (a) => setUnitAnswers((prev) => {
+    const next = [...prev];
+    next[u - 1] = { ...(next[u - 1] || {}), [a.attribute_id]: a };
+    return next;
+  }));
   const step1Incomplete =
     unitIncomplete(answers) ||
     extraUnits.some(unitIncomplete) ||
     contentsTooFew ||
+    linkedMissing ||
     contents.some((c) => c.value?.incomplete) ||
     containerItems.some((c) => c.value?.incomplete) ||
     nearbyItems.some((n) => n.value?.incomplete);
-  const step2Incomplete = universalAttrs.some((a) => isOtherIncomplete(answers[a.id]) || (a.required && !isAnswered(a, answers[a.id])));
+  const step2Incomplete = [...universalAttrs, ...activeFollowups(universalAttrs, answers)].some(
+    (a) => isOtherIncomplete(answers[a.id]) || (a.required && !isAnswered(a, answers[a.id]))
+  );
 
   function goTo(next) {
     setShowErrors(false);
@@ -740,8 +927,9 @@ export default function CitizenWizard({ repMode = false }) {
   }
 
   async function submit() {
-    const itemAttrIds = new Set(itemAttrs.map((a) => a.id));
-    const universalAttrIds = new Set(universalAttrs.map((a) => a.id));
+    // a question's follow-ups are saved with it (flattenAnswers drops those whose answer isn't picked)
+    const itemAttrIds = new Set([...itemAttrs, ...activeFollowups(itemAttrs, answers)].map((a) => a.id));
+    const universalAttrIds = new Set([...universalAttrs, ...activeFollowups(universalAttrs, answers)].map((a) => a.id));
     const pick = (ids) => Object.fromEntries(Object.entries(answers).filter(([k]) => ids.has(Number(k))));
 
     const payload = {
@@ -756,6 +944,8 @@ export default function CitizenWizard({ repMode = false }) {
       contents: contents.filter((c) => c.value).map((c) => c.value),
       container: containerItems[0]?.value || null,
       nearby: nearbyItems.filter((n) => n.value).map((n) => n.value),
+      photos: photos.map(({ mime, data }) => ({ mime, data })),
+      contact_values: contactExtra,
     };
     const r = await api.createReport(payload);
     if (repMode) return navigate(`/rep?report=${r.id}&type=${type}`);
@@ -866,15 +1056,9 @@ export default function CitizenWizard({ repMode = false }) {
                     <AttributeField
                       attr={attr}
                       value={unitAns[attr.id]}
-                      onChange={
-                        u === 0
-                          ? setAnswer
-                          : (a) => setUnitAnswers((prev) => {
-                              const next = [...prev];
-                              next[u - 1] = { ...(next[u - 1] || {}), [a.attribute_id]: a };
-                              return next;
-                            })
-                      }
+                      onChange={setUnitAnswer(u)}
+                      allAnswers={unitAns}
+                      onAnswer={setUnitAnswer(u)}
                     />
                   </QuestionBlock>
                 ))}
@@ -922,10 +1106,12 @@ export default function CitizenWizard({ repMode = false }) {
               />
             )}
 
+            <PhotoPicker photos={photos} setPhotos={setPhotos} />
             <div className="q-block">
               <label>תיאור נוסף/הערה</label>
               <textarea value={freeText} onChange={(e) => setFreeText(e.target.value)} placeholder="פרטים נוספים שיכולים לעזור לזהות את הפריט..." />
             </div>
+            {showErrors && linkedMissing && <p className="err-text">ענית "כן" — יש לבחור את הפריט, או לסמן "לא".</p>}
             {showErrors && contentsTooFew && <p className="err-text">יש להזין לפחות {MIN_CONTENTS} פריטים שהיו בתוך ה{itemName}.</p>}
             <div className="form-actions">
               <button className="btn" onClick={() => goTo(0)}>→ חזרה</button>
@@ -940,7 +1126,7 @@ export default function CitizenWizard({ repMode = false }) {
             {universalAttrs.map((attr, i) => (
               <QuestionBlock key={attr.id} attr={attr} answered={isAnswered(attr, answers[attr.id])}>
                 <div className="q-label"><span className="q-num">{i + 1}</span>{attr.name}{attr.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
-                <AttributeField attr={attr} value={answers[attr.id]} onChange={setAnswer} />
+                <AttributeField attr={attr} value={answers[attr.id]} onChange={setAnswer} allAnswers={answers} onAnswer={setAnswer} />
               </QuestionBlock>
             ))}
             <div className="form-actions">
@@ -971,6 +1157,18 @@ export default function CitizenWizard({ repMode = false }) {
                   </span>
                 </div>
               ))}
+              {[...activeFollowups(itemAttrs, answers), ...activeFollowups(universalAttrs, answers)].map((fu) => answers[fu.id] && (
+                <div className="sum-row" key={fu.id}>
+                  <span className="sum-k">↳ {fu.name}</span>
+                  <span>
+                    {answers[fu.id].isOther
+                      ? answers[fu.id].free_text
+                      : [...(answers[fu.id].value_ids || []), answers[fu.id].value_id].filter((x) => x != null).length
+                        ? fu.values.filter((v) => (answers[fu.id].value_ids || [answers[fu.id].value_id]).includes(v.id)).map((v) => v.value).join(", ")
+                        : formatAnswerValue(fu.input_type === "date" ? "תאריך" : fu.name, answers[fu.id].free_text)}
+                  </span>
+                </div>
+              ))}
               {universalAttrs.map((attr) => answers[attr.id] && (
                 <div className="sum-row" key={attr.id}>
                   <span className="sum-k">{attr.name}</span>
@@ -978,6 +1176,7 @@ export default function CitizenWizard({ repMode = false }) {
                 </div>
               ))}
               {freeText && <div className="sum-row"><span className="sum-k">תיאור נוסף/הערה</span><span>{freeText}</span></div>}
+              {photos.length > 0 && <div className="sum-row"><span className="sum-k">תמונות</span><span>{photos.length}</span></div>}
               {contents.filter((c) => c.value).length > 0 && (
                 <div className="sum-row"><span className="sum-k">תכולה שדווחה בנפרד</span><span>{contents.length} פריטים</span></div>
               )}
@@ -993,30 +1192,26 @@ export default function CitizenWizard({ repMode = false }) {
           <div className="card">
             <div className="card-h">פרטי קשר</div>
             <div className="card-b">
-              <label>שם מלא</label>
-              <input type="text" value={contact.contact_name} onChange={(e) => setContact({ ...contact, contact_name: e.target.value })} />
-              <div className="row" style={{ marginTop: 10 }}>
-                {[["contact_phone", "טלפון"], ["contact_phone2", "טלפון נוסף"]].map(([key, label]) => {
-                  const bad = showErrors && !isValidPhone(contact[key]);
-                  return (
-                    <div className="col" key={key}>
-                      <label>{label}</label>
-                      <input
-                        type="tel"
-                        dir="ltr"
-                        inputMode="tel"
-                        placeholder="050-1234567"
-                        className={bad ? "input-err" : undefined}
-                        value={contact[key]}
-                        onChange={(e) => setContact({ ...contact, [key]: e.target.value })}
-                      />
-                      {bad && <div className="q-err-msg">מספר טלפון לא תקין</div>}
-                    </div>
-                  );
-                })}
-              </div>
-              <label>אימייל</label>
-              <input type="email" value={contact.contact_email} onChange={(e) => setContact({ ...contact, contact_email: e.target.value })} />
+              {contactFields.map((field) => {
+                const value = field.column_name ? contact[field.column_name] : contactExtra[field.id] || "";
+                const set = (v) => (field.column_name ? setContact({ ...contact, [field.column_name]: v }) : setContactExtra({ ...contactExtra, [field.id]: v }));
+                const problem = showErrors && contactProblem(field, value);
+                return (
+                  <div key={field.id} style={{ marginBottom: 10 }}>
+                    <label>{field.label}{field.required && <span style={{ color: "#b91c1c" }}> *</span>}</label>
+                    <input
+                      type={field.field_type}
+                      dir={field.field_type === "text" ? undefined : "ltr"}
+                      inputMode={field.field_type === "tel" ? "tel" : undefined}
+                      placeholder={field.field_type === "tel" ? "050-1234567" : undefined}
+                      className={problem ? "input-err" : undefined}
+                      value={value}
+                      onChange={(e) => set(e.target.value)}
+                    />
+                    {problem && <div className="q-err-msg">{problem}</div>}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -1026,7 +1221,8 @@ export default function CitizenWizard({ repMode = false }) {
               className="btn btn-pr btn-lg"
               disabled={step1Incomplete || step2Incomplete || (itemMeta?.is_other_placeholder && !otherItemText.trim())}
               onClick={() => {
-                if (isValidPhone(contact.contact_phone) && isValidPhone(contact.contact_phone2)) return submit();
+                const bad = contactFields.some((fl) => contactProblem(fl, fl.column_name ? contact[fl.column_name] : contactExtra[fl.id]));
+                if (!bad) return submit();
                 setShowErrors(true);
                 setTimeout(() => document.querySelector(".input-err")?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
               }}

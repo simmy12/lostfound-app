@@ -20,6 +20,8 @@ export const api = {
   getItemContainers: (itemId) => req(`/items/${itemId}/containers`),
   getItemAttributes: (itemId) => req(`/items/${itemId}/attributes`),
   getUniversalAttributes: () => req("/universal-attributes"),
+  getContactFields: () => req("/contact-fields"),
+  photoUrl: (reportId, photoId) => `${BASE}/reports/${reportId}/photos/${photoId}`,
 
   createReport: (payload) => req("/reports", { method: "POST", body: JSON.stringify(payload) }),
   searchReports: (params) => req(`/reports?${new URLSearchParams(params)}`),
@@ -65,6 +67,13 @@ export const api = {
   adminSetItemHidden: (itemId, hidden) => req(`/admin/items/${itemId}/hidden`, { method: "PUT", body: JSON.stringify({ hidden }) }),
   adminDeleteSubcategory: (subId, moveToSubId) =>
     req(`/admin/categories/subs/${subId}/delete`, { method: "POST", body: JSON.stringify({ move_to_sub_id: moveToSubId }) }),
+  adminAddFollowup: (valueId, payload) => req(`/admin/attribute-values/${valueId}/followups`, { method: "POST", body: JSON.stringify(payload) }),
+  adminSetFollowupSettings: (attrId, settings) => req(`/admin/attributes/${attrId}/followup-settings`, { method: "PUT", body: JSON.stringify(settings) }),
+  adminReorderUniversal: (attributeIds) => req("/admin/universal-attributes-order", { method: "PUT", body: JSON.stringify({ attribute_ids: attributeIds }) }),
+  adminContactFields: () => req("/admin/contact-fields"),
+  adminAddContactField: (label, fieldType) => req("/admin/contact-fields", { method: "POST", body: JSON.stringify({ label, field_type: fieldType }) }),
+  adminUpdateContactField: (id, patch) => req(`/admin/contact-fields/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
+  adminReorderContactFields: (ids) => req("/admin/contact-fields-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   adminCopyValues: (attrId, fromAttrId) =>
     req(`/admin/attributes/${attrId}/values/copy`, { method: "POST", body: JSON.stringify({ from_attribute_id: fromAttrId }) }),
   adminReorderValues: (attrId, valueIds) =>

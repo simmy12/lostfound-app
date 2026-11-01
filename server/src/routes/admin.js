@@ -1,6 +1,7 @@
 const express = require("express");
 const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
+const { attachValues } = require("../lib/questions");
 
 const router = express.Router();
 
@@ -48,12 +49,13 @@ router.put("/admin/attributes/:id/name", asyncHandler(async (req, res) => {
 // or off with its "אפשר אחר" checkbox
 const isOtherText = (v) => String(v).trim().startsWith("אחר");
 
-// any answer mentioning "עם שם" ("with a name") asks for the name when picked, unless the admin
-// already set its follow-up — applied whenever answers are added, reworded or copied
+// default description fields, unless the admin already set one — applied whenever answers are
+// added, reworded or copied: "עם שם" asks for the name, "תליון" asks to describe the pendant
 async function askNameWhereNeeded(db, attributeId) {
   await db.query(
-    `UPDATE attribute_values SET detail_kind = 'text', detail_prompt = 'מה השם?'
-     WHERE attribute_id = $1 AND detail_kind IS NULL AND value LIKE '%עם שם%'`,
+    `UPDATE attribute_values SET detail_kind = 'text',
+       detail_prompt = CASE WHEN value LIKE '%עם שם%' THEN 'נא לרשום את השם' ELSE 'נא לתאר את התליון כמה שיותר' END
+     WHERE attribute_id = $1 AND detail_kind IS NULL AND (value LIKE '%עם שם%' OR value LIKE '%תליון%')`,
     [attributeId]
   );
 }
@@ -83,16 +85,39 @@ async function linkToItem(db, attributeId, itemId) {
 
 // a fresh, independent copy of an existing question: name, type, max picks and its visible
 // answers in order, each with its follow-up ("מבקש פירוט") settings
-async function copyAttribute(db, sourceId) {
-  const a = await db.query(`SELECT name, input_type, max_select FROM attributes WHERE id = $1`, [sourceId]);
+async function copyAttribute(db, sourceId, parentValueId = null) {
+  const a = await db.query(
+    `SELECT name, input_type, max_select, followup_order, followup_required, followup_allow_other, followup_weight
+     FROM attributes WHERE id = $1`,
+    [sourceId]
+  );
   if (!a.rows.length) return null;
-  const id = await createAttribute(db, { ...a.rows[0], scope: "item", values: [] });
-  await db.query(
+  const src = a.rows[0];
+  const id = await createAttribute(db, { ...src, scope: "item", values: [] });
+  if (parentValueId) {
+    await db.query(
+      `UPDATE attributes SET parent_value_id = $1, followup_order = $2, followup_required = $3, followup_allow_other = $4, followup_weight = $5
+       WHERE id = $6`,
+      [parentValueId, src.followup_order, src.followup_required, src.followup_allow_other, src.followup_weight, id]
+    );
+  }
+  const copied = await db.query(
     `INSERT INTO attribute_values (attribute_id, value, display_order, detail_kind, detail_prompt)
      SELECT $1, value, display_order, detail_kind, detail_prompt
-     FROM attribute_values WHERE attribute_id = $2 AND NOT hidden`,
+     FROM attribute_values WHERE attribute_id = $2 AND NOT hidden
+     RETURNING id, value`,
     [id, sourceId]
   );
+  // follow-up questions hang off answers: copy each onto the matching answer of the copy
+  const fus = await db.query(
+    `SELECT f.id, v.value FROM attributes f JOIN attribute_values v ON v.id = f.parent_value_id
+     WHERE v.attribute_id = $1 AND NOT v.hidden`,
+    [sourceId]
+  );
+  for (const fu of fus.rows) {
+    const target = copied.rows.find((c) => c.value === fu.value);
+    if (target) await copyAttribute(db, fu.id, target.id);
+  }
   return id;
 }
 
@@ -189,6 +214,7 @@ router.put("/admin/items/:id/question-order", asyncHandler(async (req, res) => {
 // more items (item_id / item_ids) — each item getting its own independent copy
 router.post("/admin/attributes", asyncHandler(async (req, res) => {
   const { name, input_type = "single", values = [], item_id, universal, max_select } = req.body;
+  if (!INPUT_TYPES.includes(input_type)) return res.status(400).json({ error: "invalid input_type" });
   const itemIds = req.body.item_ids || (item_id ? [item_id] : []);
   if (!name) return res.status(400).json({ error: "name is required" });
   if (!itemIds.length && !universal) return res.status(400).json({ error: "item_id(s) or universal is required" });
@@ -254,7 +280,7 @@ router.post("/admin/attributes/:attributeId/values/copy", asyncHandler(async (re
   res.json({ ok: true, count: r.rowCount });
 }));
 
-const INPUT_TYPES = ["single", "multi", "text", "number"];
+const INPUT_TYPES = ["single", "multi", "text", "number", "date"];
 
 router.put("/admin/attributes/:id/type", asyncHandler(async (req, res) => {
   const { input_type, max_select } = req.body;
@@ -317,6 +343,92 @@ router.put("/admin/attribute-values/:id", asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---- follow-up questions: asked only when a given answer is picked ----
+
+router.post("/admin/attribute-values/:id/followups", asyncHandler(async (req, res) => {
+  const { name, input_type = "single", values = [], max_select } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: "name is required" });
+  if (!INPUT_TYPES.includes(input_type)) return res.status(400).json({ error: "invalid input_type" });
+  const v = await pool.query(`SELECT a.scope FROM attribute_values v JOIN attributes a ON a.id = v.attribute_id WHERE v.id = $1`, [req.params.id]);
+  if (!v.rows.length) return res.status(404).json({ error: "answer not found" });
+  const id = await inTransaction(async (db) => {
+    const newId = await createAttribute(db, { name: name.trim(), input_type, scope: v.rows[0].scope, values, max_select });
+    await db.query(
+      `UPDATE attributes SET parent_value_id = $1,
+         followup_order = (SELECT COALESCE(MAX(followup_order) + 1, 0) FROM attributes WHERE parent_value_id = $1)
+       WHERE id = $2`,
+      [req.params.id, newId]
+    );
+    return newId;
+  });
+  res.status(201).json({ id });
+}));
+
+router.put("/admin/attributes/:id/followup-settings", asyncHandler(async (req, res) => {
+  const { required, allow_other, weight } = req.body;
+  await pool.query(
+    `UPDATE attributes SET followup_required = COALESCE($1, followup_required),
+       followup_allow_other = COALESCE($2, followup_allow_other), followup_weight = COALESCE($3, followup_weight)
+     WHERE id = $4 AND parent_value_id IS NOT NULL`,
+    [required, allow_other, weight, req.params.id]
+  );
+  res.json({ ok: true });
+}));
+
+router.put("/admin/universal-attributes-order", asyncHandler(async (req, res) => {
+  const { attribute_ids } = req.body;
+  if (!Array.isArray(attribute_ids)) return res.status(400).json({ error: "attribute_ids is required" });
+  await pool.query(
+    `UPDATE universal_attributes ua SET display_order = o.pos
+     FROM unnest($1::int[]) WITH ORDINALITY AS o(id, pos) WHERE ua.attribute_id = o.id`,
+    [attribute_ids]
+  );
+  res.json({ ok: true });
+}));
+
+// ---- the "פרטי קשר" section: admin-defined fields ----
+const CONTACT_TYPES = ["text", "tel", "email"];
+
+router.get("/admin/contact-fields", asyncHandler(async (req, res) => {
+  const r = await pool.query(`SELECT * FROM contact_fields WHERE active ORDER BY display_order, id`);
+  res.json(r.rows);
+}));
+
+router.post("/admin/contact-fields", asyncHandler(async (req, res) => {
+  const label = (req.body.label || "").trim();
+  const type = CONTACT_TYPES.includes(req.body.field_type) ? req.body.field_type : "text";
+  if (!label) return res.status(400).json({ error: "label is required" });
+  const r = await pool.query(
+    `INSERT INTO contact_fields (label, field_type, display_order)
+     VALUES ($1, $2, (SELECT COALESCE(MAX(display_order) + 1, 0) FROM contact_fields)) RETURNING id`,
+    [label, type]
+  );
+  res.status(201).json(r.rows[0]);
+}));
+
+// rename / change type / required / "delete" (active=false keeps it for past reports)
+router.put("/admin/contact-fields/:id", asyncHandler(async (req, res) => {
+  const { required, active } = req.body;
+  const label = req.body.label == null ? null : req.body.label.trim() || null;
+  const type = CONTACT_TYPES.includes(req.body.field_type) ? req.body.field_type : null;
+  await pool.query(
+    `UPDATE contact_fields SET label = COALESCE($1, label), field_type = COALESCE($2, field_type),
+       required = COALESCE($3, required), active = COALESCE($4, active) WHERE id = $5`,
+    [label, type, required, active, req.params.id]
+  );
+  res.json({ ok: true });
+}));
+
+router.put("/admin/contact-fields-order", asyncHandler(async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids)) return res.status(400).json({ error: "ids is required" });
+  await pool.query(
+    `UPDATE contact_fields c SET display_order = o.pos FROM unnest($1::int[]) WITH ORDINALITY AS o(id, pos) WHERE c.id = o.id`,
+    [ids]
+  );
+  res.json({ ok: true });
+}));
+
 // an answer's follow-up: picking it opens a field — detail_kind 'text' or 'letters_or_text'
 // (asks "only letters?" and then gives one box per letter), or null for none
 router.put("/admin/attribute-values/:id/detail", asyncHandler(async (req, res) => {
@@ -376,18 +488,7 @@ router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [req.params.itemId]
   );
-  const attrs = r.rows;
-  const values = await pool.query(
-    `SELECT attribute_id, id, value, detail_kind, detail_prompt FROM attribute_values
-     WHERE attribute_id = ANY($1::int[]) AND NOT hidden ORDER BY (value LIKE 'אחר%'), display_order`,
-    [attrs.map((a) => a.id)]
-  );
-  res.json(
-    attrs.map((a) => ({
-      ...a,
-      values: values.rows.filter((v) => v.attribute_id === a.id).map((v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt })),
-    }))
-  );
+  res.json(await attachValues(pool, r.rows));
 }));
 
 router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
@@ -396,18 +497,7 @@ router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );
-  const attrs = r.rows;
-  const values = await pool.query(
-    `SELECT attribute_id, id, value, detail_kind, detail_prompt FROM attribute_values
-     WHERE attribute_id = ANY($1::int[]) AND NOT hidden ORDER BY (value LIKE 'אחר%'), display_order`,
-    [attrs.map((a) => a.id)]
-  );
-  res.json(
-    attrs.map((a) => ({
-      ...a,
-      values: values.rows.filter((v) => v.attribute_id === a.id).map((v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt })),
-    }))
-  );
+  res.json(await attachValues(pool, r.rows));
 }));
 
 // ---- category management ----

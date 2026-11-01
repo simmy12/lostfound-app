@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 
-const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר" };
+const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר", date: "תאריך" };
 const OTHER_VALUE_MSG = 'אין צורך להוסיף "אחר" כתשובה. כדי לאפשר למשתמש לבחור "אחר" ולפרט, סמנו את התיבה "אפשר אחר" בשאלה.';
 const startsWithOther = (v) => v.trim().startsWith("אחר");
 
@@ -102,6 +102,116 @@ function InlineEdit({ initial, onSave, onCancel, width = 140 }) {
       <button type="button" className="btn btn-sm btn-pr" onClick={() => onSave(text.trim())}>שמור</button>
       <button type="button" className="btn btn-sm" onClick={onCancel}>ביטול</button>
     </span>
+  );
+}
+
+// Follow-up questions of one answer: asked only when a reporter picks that answer (e.g.
+// "תחבורה ציבורית" -> "איזו חברה?" + "איזה קו?"). Each is a full question card; every change saves
+// right away and reloads the question list (onChanged).
+function FollowupsEditor({ value, onChanged, onClose }) {
+  const done = () => onChanged();
+  const handlersFor = (fu) => ({
+    onRename: (n) => api.adminRenameAttribute(fu.id, n).then(done),
+    onSetType: (t, m) => api.adminSetAttributeType(fu.id, t, m).then(done),
+    onSetRequired: (r) => api.adminSetFollowupSettings(fu.id, { required: r }).then(done),
+    onSetAllowOther: (o) => api.adminSetFollowupSettings(fu.id, { allow_other: o }).then(done),
+    onSetWeight: (w) => api.adminSetFollowupSettings(fu.id, { weight: w }).then(done),
+    onAddValue: (v) => api.adminAddValue(fu.id, v).then(done),
+    onDeleteValue: async (v) => {
+      if (!window.confirm(`האם את/ה בטוח/ה שברצונך להסיר את התשובה "${v.value}"?`)) return;
+      await api.adminDeleteValue(v.id);
+      done();
+    },
+    onDeleteValues: async (vals) => {
+      if (!window.confirm(`האם את/ה בטוח/ה שברצונך להסיר ${vals.length} תשובות?`)) return false;
+      await api.adminDeleteValues(vals.map((v) => v.id));
+      done();
+      return true;
+    },
+    onSetValueDetail: (v, k, p) => api.adminSetValueDetail(v.id, k, p).then(done),
+    onRenameValue: (v, t) => api.adminRenameValue(v.id, t).then(done),
+    onReorderValues: (vals) => api.adminReorderValues(fu.id, vals.map((v) => v.id)).then(done),
+    onCopyValues: (from) => api.adminCopyValues(fu.id, from).then((r) => { done(); return r.count; }),
+    onDelete: async () => {
+      if (!window.confirm(`למחוק את שאלת ההמשך "${fu.name}"?`)) return;
+      await api.adminDeleteAttribute(fu.id);
+      done();
+    },
+  });
+  return (
+    <div className="followups-editor">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <b>↳ שאלות המשך לתשובה "{value.value}"</b>
+        <button className="btn btn-sm" onClick={onClose}>סגור</button>
+      </div>
+      <p className="muted" style={{ margin: "0 0 8px", fontSize: 12 }}>השאלות האלה יופיעו למשתמש רק אם יבחר בתשובה "{value.value}".</p>
+      {(value.followups || []).map((fu) => <QuestionCard key={fu.id} attr={fu} {...handlersFor(fu)} />)}
+      <NewAttributeForm submitLabel="+ הוסף שאלת המשך" onSubmit={({ payload }) => api.adminAddFollowup(value.id, payload).then(done)} />
+    </div>
+  );
+}
+
+// The "פרטי קשר" section of the report form: rename a field, change its type (text / phone /
+// email — phone and email are validated), make it required, delete it (kept for past reports),
+// drag to reorder, or add a new one.
+function ContactFieldsPanel({ onClose }) {
+  const [fields, setFields] = useState([]);
+  const [newLabel, setNewLabel] = useState("");
+  const [newType, setNewType] = useState("text");
+  const [editingId, setEditingId] = useState(null);
+  const load = () => api.adminContactFields().then(setFields);
+  useEffect(() => { load(); }, []);
+  const { shown, startDrag, dragId } = usePointerSort(fields, "contact-fields", async (next) => {
+    setFields(next);
+    await api.adminReorderContactFields(next.map((x) => x.id));
+  });
+  const update = async (fl, patch) => { await api.adminUpdateContactField(fl.id, patch); load(); };
+  async function add() {
+    if (!newLabel.trim()) return;
+    await api.adminAddContactField(newLabel.trim(), newType);
+    setNewLabel("");
+    setNewType("text");
+    load();
+  }
+  const TYPES = { text: "טקסט", tel: "טלפון (נבדק שהמספר תקין)", email: "אימייל (נבדק שהכתובת תקינה)" };
+  return (
+    <div className="admin-panel">
+      <div className="admin-panel-h" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <span>📇 פרטי קשר בטופס הדיווח</span>
+        <button className="btn btn-sm" onClick={onClose}>סגור</button>
+      </div>
+      <div className="admin-section">
+        <p className="muted" style={{ marginTop: 0 }}>השדות שהמשתמש ממלא בסוף הדיווח. גררו לשינוי הסדר.</p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 14 }}>
+          {shown.map((fl) => (
+            <div key={fl.id} data-sort-group="contact-fields" data-sort-id={fl.id} className={"container-row" + (dragId === fl.id ? " dragging" : "")} onPointerDown={(e) => editingId !== fl.id && startDrag(e, fl)}>
+              {editingId === fl.id ? (
+                <InlineEdit initial={fl.label} width={180} onCancel={() => setEditingId(null)} onSave={async (t) => { if (t) await update(fl, { label: t }); setEditingId(null); }} />
+              ) : (
+                <span style={{ flex: 1, fontWeight: 600 }}>{fl.label}</span>
+              )}
+              <select value={fl.field_type} onChange={(e) => update(fl, { field_type: e.target.value })} style={{ width: "auto" }}>
+                {Object.entries(TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select>
+              <label className={"req-toggle" + (fl.required ? " on" : "")}>
+                <input type="checkbox" checked={fl.required} onChange={(e) => update(fl, { required: e.target.checked })} />
+                חובה
+              </label>
+              <button className="btn btn-sm btn-soft" onClick={() => setEditingId(fl.id)}>✎ שינוי טקסט</button>
+              <button className="btn btn-sm btn-soft" onClick={async () => { if (window.confirm(`למחוק את השדה "${fl.label}" מהטופס?\n(בדיווחים קודמים הוא יישאר)`)) update(fl, { active: false }); }}>מחק</button>
+            </div>
+          ))}
+        </div>
+        <label>הוספת שדה</label>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input type="text" placeholder='למשל: "כתובת"' value={newLabel} onChange={(e) => setNewLabel(e.target.value)} />
+          <select value={newType} onChange={(e) => setNewType(e.target.value)} style={{ width: "auto" }}>
+            {Object.entries(TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <button className="btn btn-sm btn-pr" style={{ whiteSpace: "nowrap" }} onClick={add} disabled={!newLabel.trim()}>+ הוסף</button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -744,7 +854,8 @@ function NewAttributeForm({ onSubmit, allowExisting, alwaysOpen, submitLabel = "
 // One question's full editor card: rename, required toggle, weight, and — for choice-type
 // questions — its answer options. Shared by item-specific and universal (base) questions, so
 // both get exactly the same editing power.
-function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging }) {
+function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
+  const [followupValueId, setFollowupValueId] = useState(null);
   const [editingValueId, setEditingValueId] = useState(null);
   const [detailValueId, setDetailValueId] = useState(null);
   const [selectMode, setSelectMode] = useState(false);
@@ -788,10 +899,12 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
     setNameStatus(null);
   }
 
+  // "אגד, דן, קווים" adds three answers at once
   async function addValue() {
-    if (!newValue.trim()) return;
-    if (startsWithOther(newValue)) return window.alert(OTHER_VALUE_MSG);
-    await onAddValue(newValue.trim());
+    const parts = newValue.split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
+    if (!parts.length) return;
+    if (parts.some(startsWithOther)) return window.alert(OTHER_VALUE_MSG);
+    for (const p of parts) await onAddValue(p);
     setNewValue("");
   }
 
@@ -904,10 +1017,14 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
                   {selectMode && <input type="checkbox" readOnly checked={marked.has(v.id)} style={{ width: "auto", margin: 0 }} />}
                   {v.value}
                   {v.detail_kind && <span className="detail-badge" title={"פותח שדה: " + (v.detail_prompt || "")}>+ תיאור</span>}
+                  {v.followups?.length > 0 && <span className="detail-badge" title={v.followups.map((x) => x.name).join(", ")}>↳ {v.followups.length}</span>}
                   {!selectMode && (
                     <>
                       <button type="button" className="tag-x" title="שינוי הנוסח (התשובה נשארת אותה תשובה בהשוואות)" onClick={() => setEditingValueId(v.id)}>✎</button>
                       <button type="button" className="tag-x" title="שדה תיאור שנפתח למשתמש כשבוחרים בתשובה הזו" onClick={() => setDetailValueId(v.id)}>📝</button>
+                      {onFollowupsChanged && (
+                        <button type="button" className="tag-x" title="שאלות המשך: נשאלות רק כשבוחרים בתשובה הזו" onClick={() => setFollowupValueId(followupValueId === v.id ? null : v.id)}>↳</button>
+                      )}
                       <button type="button" className="tag-x" title="הסר תשובה זו" onClick={() => onDeleteValue(v)}>✕</button>
                     </>
                   )}
@@ -916,6 +1033,9 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
             ))}
             {!attr.values.length && <span className="muted">אין ערכים מוגדרים עדיין</span>}
           </div>
+          {followupValueId && attr.values.some((v) => v.id === followupValueId) && (
+            <FollowupsEditor value={attr.values.find((v) => v.id === followupValueId)} onChanged={onFollowupsChanged} onClose={() => setFollowupValueId(null)} />
+          )}
           {detailValue && (
             <DetailSettings
               key={detailValue.id}
@@ -945,7 +1065,7 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
           <div className="chip-add-row">
             <input
               type="text"
-              placeholder="ערך חדש..."
+              placeholder="ערך חדש... (כמה ערכים: מפרידים בפסיק)"
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") addValue(); }}
@@ -1059,6 +1179,7 @@ export default function Admin() {
   const [newItemSub, setNewItemSub] = useState(null);
   const [newItemName, setNewItemName] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
 
   function loadItems() { return api.adminListItems().then((r) => { setItems(r); setItemsLoaded(true); }); }
   function loadUniversal() { api.adminGetUniversalAttributes().then(setUniversal); }
@@ -1072,6 +1193,7 @@ export default function Admin() {
     setSelectedItem(item);
     setSelectedUniversalId(null);
     setBulkOpen(false);
+    setContactsOpen(false);
     const a = await api.adminGetItemAttributes(item.id);
     setAttrs(a);
   }
@@ -1080,6 +1202,7 @@ export default function Admin() {
     setSelectedUniversalId(id);
     setSelectedItem(null);
     setBulkOpen(false);
+    setContactsOpen(false);
   }
 
   async function reloadAfterCategoryChange(refreshCategories) {
@@ -1280,6 +1403,10 @@ export default function Admin() {
   const selectedUniversal = universal.find((a) => a.id === selectedUniversalId);
 
   const visibleItems = items.filter((it) => !it.is_hidden);
+  const { shown: sortedUniversal, startDrag: startUniversalDrag, dragId: draggingUniversal } = usePointerSort(universal, "universal", async (next) => {
+    setUniversal(next);
+    await api.adminReorderUniversal(next.map((a) => a.id));
+  });
   const { shown: sortedQuestions, startDrag: startQuestionDrag, dragId: draggingQuestion } = usePointerSort(attrs, "questions", async (next) => {
     setAttrs(next);
     await api.adminReorderQuestions(selectedItem.id, next.map((a) => a.id));
@@ -1373,12 +1500,17 @@ export default function Admin() {
           <div className="admin-panel-h" style={{ borderTop: "1px solid var(--border)" }}>📋 שאלות בסיס (נשאלות בכל דיווח)</div>
           <div className="admin-section">
             <div className="admin-tree">
-              {universal.map((a) => (
+              {sortedUniversal.map((a) => (
                 <div
                   key={a.id}
-                  className={"admin-tree-item" + (selectedUniversalId === a.id ? " act" : "")}
+                  data-sort-group="universal"
+                  data-sort-id={a.id}
+                  onPointerDown={(e) => startUniversalDrag(e, a)}
+                  className={"admin-tree-item" + (selectedUniversalId === a.id ? " act" : "") + (draggingUniversal === a.id ? " dragging" : "")}
                   onClick={() => selectUniversal(a.id)}
+                  title="לחיצה לעריכה, גרירה לשינוי הסדר"
                 >
+                  <span className="muted" style={{ cursor: "grab" }}>⠿</span>
                   <span>{a.name}</span>
                   {!!a.required && <span className="badge badge-wa">חובה</span>}
                 </div>
@@ -1388,13 +1520,20 @@ export default function Admin() {
           <div className="admin-section">
             <NewAttributeForm onSubmit={addUniversalAttribute} />
           </div>
+          <div className="admin-section" style={{ borderTop: "1px solid var(--border)" }}>
+            <button className="admin-add-btn" onClick={() => { setContactsOpen(true); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
+              📇 עריכת פרטי קשר בטופס
+            </button>
+          </div>
 
         </div>
 
         <div style={{ minWidth: 0 }}>
           {bulkOpen && <BulkAddPanel items={visibleItems} onClose={() => setBulkOpen(false)} />}
 
-          {!bulkOpen && !selectedItem && !selectedUniversal && (
+          {contactsOpen && <ContactFieldsPanel onClose={() => setContactsOpen(false)} />}
+
+          {!bulkOpen && !contactsOpen && !selectedItem && !selectedUniversal && (
             <div className="admin-panel">
               <div className="admin-empty">
                 <div className="admin-empty-icon">🗂️</div>
@@ -1421,6 +1560,7 @@ export default function Admin() {
                   onReorderValues={(values) => reorderValues(selectedUniversal.id, values, true)}
                   onRenameValue={(v, t) => renameValue(selectedUniversal.id, v, t, true)}
                   onCopyValues={(fromId) => copyValuesInto(selectedUniversal.id, fromId, true)}
+                  onFollowupsChanged={loadUniversal}
                   onDelete={() => deleteAttributeEntirely(selectedUniversal.id, true)}
                 />
               </div>
@@ -1508,6 +1648,7 @@ export default function Admin() {
                     onReorderValues={(values) => reorderValues(a.id, values, false)}
                     onRenameValue={(v, t) => renameValue(a.id, v, t, false)}
                     onCopyValues={(fromId) => copyValuesInto(a.id, fromId, false)}
+                    onFollowupsChanged={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
                     onDelete={() => removeItemAttribute(a)}
                   />
                 ))}

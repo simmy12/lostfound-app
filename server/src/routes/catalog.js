@@ -1,6 +1,7 @@
 const express = require("express");
 const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
+const { attachValues } = require("../lib/questions");
 
 const router = express.Router();
 
@@ -82,18 +83,13 @@ router.get("/items/:itemId/attributes", asyncHandler(async (req, res) => {
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [itemId]
   );
-  const attrs = r.rows;
-  const values = await pool.query(
-    `SELECT attribute_id, id, value, detail_kind, detail_prompt FROM attribute_values
-     WHERE attribute_id = ANY($1::int[]) AND NOT hidden ORDER BY (value LIKE 'אחר%'), display_order`,
-    [attrs.map((a) => a.id)]
-  );
-  res.json(
-    attrs.map((a) => ({
-      ...a,
-      values: values.rows.filter((v) => v.attribute_id === a.id).map((v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt })),
-    }))
-  );
+  res.json(await attachValues(pool, r.rows));
+}));
+
+// the "פרטי קשר" fields of the report form, as the admin set them up
+router.get("/contact-fields", asyncHandler(async (req, res) => {
+  const r = await pool.query(`SELECT id, column_name, label, field_type, required FROM contact_fields WHERE active ORDER BY display_order, id`);
+  res.json(r.rows);
 }));
 
 // universal attributes shown on every report (location/date step)
@@ -103,18 +99,7 @@ router.get("/universal-attributes", asyncHandler(async (req, res) => {
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );
-  const attrs = r.rows;
-  const values = await pool.query(
-    `SELECT attribute_id, id, value, detail_kind, detail_prompt FROM attribute_values
-     WHERE attribute_id = ANY($1::int[]) AND NOT hidden ORDER BY (value LIKE 'אחר%'), display_order`,
-    [attrs.map((a) => a.id)]
-  );
-  res.json(
-    attrs.map((a) => ({
-      ...a,
-      values: values.rows.filter((v) => v.attribute_id === a.id).map((v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt })),
-    }))
-  );
+  res.json(await attachValues(pool, r.rows));
 }));
 
 module.exports = router;
