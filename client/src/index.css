@@ -267,3 +267,21 @@ textarea{resize:vertical;min-height:72px;line-height:1.5}
 .followups-editor{margin-top:10px;padding:10px 12px;border:2px solid var(--pr-b);border-radius:var(--r);background:#f8fafc}
 .admin-tree-item.dragging{opacity:.4}
 .rep-photo{width:110px;height:110px;object-fit:cover;border-radius:var(--r);border:1px solid var(--border)}
+/* date question: date boxes that open a calendar popup with לועזי / עברי tabs */
+.date-fields{display:flex;gap:12px;flex-wrap:wrap;margin:4px 0 12px 0;padding-right:26px}
+.date-input{position:relative;flex:0 1 240px}
+.date-box{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;width:100%;min-height:40px;padding:7px 11px;border:1px solid var(--border2);border-radius:var(--r);background:var(--white);cursor:pointer;font-size:14px}
+.date-box:hover{border-color:var(--pr)}
+.date-box.input-err{border-color:var(--da);box-shadow:0 0 0 3px var(--da-l)}
+.date-pop{position:absolute;top:100%;right:0;z-index:20;margin-top:4px;background:var(--white);border:1px solid var(--border2);border-radius:var(--r);box-shadow:0 8px 24px rgba(0,0,0,.15);padding:8px}
+.date-tabs{display:flex;gap:4px;margin-bottom:6px}
+.date-tabs button{all:unset;cursor:pointer;flex:1;text-align:center;padding:6px 0;border:1px solid var(--border2);border-radius:6px;font-size:13px;font-weight:600;color:var(--text2)}
+.date-tabs button.act{background:var(--pr);border-color:var(--pr);color:#fff}
+.date-pop .cal{border:none;padding:0;width:300px;max-width:none}
+.cal-head{background:#f1f5f9;border-radius:6px;padding:4px 8px}
+.cal-nav{all:unset;cursor:pointer;font-size:12px;color:var(--text2);padding:2px 6px}
+.cal-nav:disabled{opacity:.3;cursor:default}
+.cal-grid .cal-day{border:1px solid var(--border2);border-radius:4px;padding:8px 0;font-size:14px}
+.cal-grid .cal-day.today{background:#fef9c3;outline:none}
+.cal-grid .cal-day.sel{background:var(--pr);border-color:var(--pr);color:#fff}
+.condition-box{margin-bottom:12px;padding:10px 12px;border:1px dashed var(--pr-b);border-radius:var(--r);background:#f8fafc;font-size:13px}

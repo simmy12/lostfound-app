@@ -58,8 +58,10 @@ export const api = {
   adminSetItemContainers: (itemId, itemIds) =>
     req(`/admin/items/${itemId}/containers`, { method: "PUT", body: JSON.stringify({ item_ids: itemIds }) }),
   adminDeleteValues: (ids) => req("/admin/attribute-values/delete", { method: "POST", body: JSON.stringify({ ids }) }),
-  adminSetValueDetail: (valueId, detailKind, detailPrompt) =>
-    req(`/admin/attribute-values/${valueId}/detail`, { method: "PUT", body: JSON.stringify({ detail_kind: detailKind, detail_prompt: detailPrompt }) }),
+  adminSetValueDetail: (valueId, detailKind, detailPrompt, detailRequired = true) =>
+    req(`/admin/attribute-values/${valueId}/detail`, { method: "PUT", body: JSON.stringify({ detail_kind: detailKind, detail_prompt: detailPrompt, detail_required: detailRequired }) }),
+  adminSetUniversalCondition: (attrId, valueId) =>
+    req(`/admin/universal-attributes/${attrId}`, { method: "PUT", body: JSON.stringify({ show_if_value_id: valueId || null }) }),
   adminCopyQuestions: (itemId, fromItemId, attributeIds) =>
     req(`/admin/items/${itemId}/copy-questions`, { method: "POST", body: JSON.stringify({ from_item_id: fromItemId, attribute_ids: attributeIds }) }),
   adminReorderQuestions: (itemId, attributeIds) =>

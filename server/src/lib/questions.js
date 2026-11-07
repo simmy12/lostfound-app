@@ -7,7 +7,7 @@
 async function valuesOf(db, attrIds) {
   if (!attrIds.length) return [];
   const r = await db.query(
-    `SELECT attribute_id, id, value, detail_kind, detail_prompt FROM attribute_values
+    `SELECT attribute_id, id, value, detail_kind, detail_prompt, detail_required FROM attribute_values
      WHERE attribute_id = ANY($1::int[]) AND NOT hidden ORDER BY (value LIKE 'אחר%'), display_order`,
     [attrIds]
   );
@@ -25,7 +25,7 @@ async function attachValues(db, attrs) {
       )
     : { rows: [] };
   const fuValues = await valuesOf(db, fuR.rows.map((f) => f.id));
-  const shape = (v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt });
+  const shape = (v) => ({ id: v.id, value: v.value, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt, detail_required: v.detail_required });
   const followups = fuR.rows.map((f) => ({ ...f, values: fuValues.filter((v) => v.attribute_id === f.id).map(shape) }));
   return attrs.map((a) => ({
     ...a,

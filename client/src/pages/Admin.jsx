@@ -128,7 +128,7 @@ function FollowupsEditor({ value, onChanged, onClose }) {
       done();
       return true;
     },
-    onSetValueDetail: (v, k, p) => api.adminSetValueDetail(v.id, k, p).then(done),
+    onSetValueDetail: (v, k, p, r) => api.adminSetValueDetail(v.id, k, p, r).then(done),
     onRenameValue: (v, t) => api.adminRenameValue(v.id, t).then(done),
     onReorderValues: (vals) => api.adminReorderValues(fu.id, vals.map((v) => v.id)).then(done),
     onCopyValues: (from) => api.adminCopyValues(fu.id, from).then((r) => { done(); return r.count; }),
@@ -655,7 +655,7 @@ function CopyQuestionsPanel({ item, items, onDone }) {
 }
 
 // the wording of a multi-unit item's "how many?" question — no default, so the admin writes it
-function UnitsPromptField({ initial, onSave }) {
+function UnitsPromptField({ initial, onSave, label = 'השאלה שהמשתמש יראה (למשל: "כמה טבעות נמצאו יחד?")', placeholder = "כתבו את ניסוח השאלה...", needed = true }) {
   const [text, setText] = useState(initial);
   const [saved, setSaved] = useState(false);
   const dirty = text.trim() !== initial;
@@ -666,30 +666,62 @@ function UnitsPromptField({ initial, onSave }) {
   }
   return (
     <div style={{ marginTop: 10 }}>
-      <label>השאלה שהמשתמש יראה (למשל: "כמה טבעות נמצאו יחד?")</label>
+      <label>{label}</label>
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <input
           type="text"
-          className={!initial && !text.trim() ? "input-err" : undefined}
+          className={needed && !initial && !text.trim() ? "input-err" : undefined}
           value={text}
-          placeholder="כתבו את ניסוח השאלה..."
+          placeholder={placeholder}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && dirty) save(); }}
         />
         {dirty && <button className="btn btn-sm btn-pr" style={{ flexShrink: 0 }} onClick={save}>שמור</button>}
         {saved && <span className="muted" style={{ flexShrink: 0 }}>✓ נשמר</span>}
       </div>
-      {!initial && <p className="err-text" style={{ margin: "4px 0 0", fontSize: 12 }}>כל עוד אין ניסוח, השאלה לא תוצג למשתמש.</p>}
+      {needed && !initial && <p className="err-text" style={{ margin: "4px 0 0", fontSize: 12 }}>כל עוד אין ניסוח, השאלה לא תוצג למשתמש.</p>}
     </div>
   );
 }
 
 // an answer's description field: when ticked, picking this answer opens a field whose label the
 // admin writes (e.g. "נא לתאר את התליון"). Optionally letter boxes (up to 5) or a name instead.
+// "show this base question only if…": pick another base question and one of its answers
+function ConditionPicker({ attr, universal, onSave }) {
+  const others = universal.filter((a) => a.id !== attr.id && (a.input_type === "single" || a.input_type === "multi") && a.values?.length);
+  const current = others.find((a) => a.values.some((v) => v.id === attr.show_if_value_id));
+  const [qId, setQId] = useState(current?.id || "");
+  const q = others.find((a) => a.id === Number(qId));
+  return (
+    <div className="condition-box">
+      <label className="detail-check">
+        <input type="checkbox" checked={!!attr.show_if_value_id || !!qId} onChange={(e) => { if (!e.target.checked) { setQId(""); onSave(null); } else setQId(others[0]?.id || ""); }} disabled={!others.length} />
+        להציג את השאלה רק אם בשאלה אחרת נבחרה תשובה מסוימת
+      </label>
+      {!others.length && <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>(צריך קודם שאלת בסיס אחרת עם רשימת תשובות)</p>}
+      {(!!attr.show_if_value_id || !!qId) && others.length > 0 && (
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
+          <span>אם בשאלה</span>
+          <select value={qId} onChange={(e) => setQId(e.target.value)} style={{ width: "auto" }}>
+            {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <span>נבחרה התשובה</span>
+          <select value={q?.values.some((v) => v.id === attr.show_if_value_id) ? attr.show_if_value_id : ""} onChange={(e) => onSave(Number(e.target.value) || null)} style={{ width: "auto" }}>
+            <option value="">— בחר/י תשובה —</option>
+            {q?.values.map((v) => <option key={v.id} value={v.id}>{v.value}</option>)}
+          </select>
+          {attr.show_if_value_id && <span style={{ color: "#15803d", fontWeight: 600, fontSize: 13 }}>✓ נשמר</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DetailSettings({ v, onSave, onClose }) {
   const [on, setOn] = useState(!!v.detail_kind);
   const [prompt, setPrompt] = useState(v.detail_prompt || "");
   const [letters, setLetters] = useState(v.detail_kind === "letters_or_text");
+  const [required, setRequired] = useState(v.detail_required !== false);
   const missing = on && !prompt.trim();
   return (
     <div className="detail-settings">
@@ -712,10 +744,14 @@ function DetailSettings({ v, onSave, onClose }) {
             <input type="checkbox" checked={letters} onChange={(e) => setLetters(e.target.checked)} />
             במקום שדה טקסט: לשאול "אותיות או שם?" (תיבה לכל אות, עד 5)
           </label>
+          <label className="detail-check" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />
+            חובה למלא (המשתמש לא יוכל להמשיך בלי למלא)
+          </label>
         </>
       )}
       <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
-        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(on ? (letters ? "letters_or_text" : "text") : null, prompt.trim())}>שמור</button>
+        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(on ? (letters ? "letters_or_text" : "text") : null, prompt.trim(), required)}>שמור</button>
         <button className="btn btn-sm" onClick={onClose}>ביטול</button>
         {missing && <span className="err-text" style={{ fontSize: 12, alignSelf: "center" }}>יש לכתוב את הטקסט שהמשתמש יראה</span>}
       </div>
@@ -1041,7 +1077,7 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
               key={detailValue.id}
               v={detailValue}
               onClose={() => setDetailValueId(null)}
-              onSave={async (kind, prompt) => { await onSetValueDetail(detailValue, kind, prompt); setDetailValueId(null); }}
+              onSave={async (kind, prompt, required) => { await onSetValueDetail(detailValue, kind, prompt, required); setDetailValueId(null); }}
             />
           )}
           {attr.values.length > 1 && (
@@ -1303,10 +1339,10 @@ export default function Admin() {
     return true;
   }
 
-  async function setValueDetail(attrId, value, kind, prompt, fromUniversal) {
-    await api.adminSetValueDetail(value.id, kind, prompt);
+  async function setValueDetail(attrId, value, kind, prompt, required, fromUniversal) {
+    await api.adminSetValueDetail(value.id, kind, prompt, required);
     const patch = (a) => (a.id === attrId
-      ? { ...a, values: a.values.map((v) => (v.id === value.id ? { ...v, detail_kind: kind, detail_prompt: kind ? prompt : null } : v)) }
+      ? { ...a, values: a.values.map((v) => (v.id === value.id ? { ...v, detail_kind: kind, detail_prompt: kind ? prompt : null, detail_required: required } : v)) }
       : a);
     if (fromUniversal) setUniversal((prev) => prev.map(patch));
     else setAttrs((prev) => prev.map(patch));
@@ -1324,8 +1360,8 @@ export default function Admin() {
     loadItems();
   }
 
-  async function setUnits(multi_unit, max_units, units_prompt) {
-    const updated = await api.adminSetItemFlags(selectedItem.id, { multi_unit, max_units, units_prompt });
+  async function setUnits(multi_unit, max_units, units_prompt, units_hint) {
+    const updated = await api.adminSetItemFlags(selectedItem.id, { multi_unit, max_units, units_prompt, units_hint });
     setSelectedItem((prev) => ({ ...prev, ...updated }));
     setItems((prev) => prev.map((it) => (it.id === selectedItem.id ? { ...it, ...updated } : it)));
   }
@@ -1513,6 +1549,7 @@ export default function Admin() {
                   <span className="muted" style={{ cursor: "grab" }}>⠿</span>
                   <span>{a.name}</span>
                   {!!a.required && <span className="badge badge-wa">חובה</span>}
+                  {!!a.show_if_value_id && <span className="badge badge-gray" title="מוצגת רק כשנבחרה תשובה מסוימת בשאלה אחרת">בתנאי</span>}
                 </div>
               ))}
             </div>
@@ -1546,6 +1583,15 @@ export default function Admin() {
             <div className="admin-panel">
               <div className="admin-panel-h">עריכת שאלת בסיס</div>
               <div className="admin-section">
+                <ConditionPicker
+                  key={selectedUniversal.id}
+                  attr={selectedUniversal}
+                  universal={universal}
+                  onSave={async (valueId) => {
+                    await api.adminSetUniversalCondition(selectedUniversal.id, valueId);
+                    setUniversal((prev) => prev.map((a) => (a.id === selectedUniversal.id ? { ...a, show_if_value_id: valueId } : a)));
+                  }}
+                />
                 <QuestionCard
                   attr={selectedUniversal}
                   onRename={(name) => renameAttribute(selectedUniversal.id, name, true)}
@@ -1556,7 +1602,7 @@ export default function Admin() {
                   onAddValue={(v) => addValue(selectedUniversal.id, v, true)}
                   onDeleteValue={(v) => deleteValue(selectedUniversal, v, true)}
                   onDeleteValues={(vals) => deleteValues(selectedUniversal, vals, true)}
-                  onSetValueDetail={(v, k, p) => setValueDetail(selectedUniversal.id, v, k, p, true)}
+                  onSetValueDetail={(v, k, p, r) => setValueDetail(selectedUniversal.id, v, k, p, r, true)}
                   onReorderValues={(values) => reorderValues(selectedUniversal.id, values, true)}
                   onRenameValue={(v, t) => renameValue(selectedUniversal.id, v, t, true)}
                   onCopyValues={(fromId) => copyValuesInto(selectedUniversal.id, fromId, true)}
@@ -1619,6 +1665,14 @@ export default function Admin() {
                           initial={selectedItem.units_prompt || ""}
                           onSave={(text) => setUnits(true, selectedItem.max_units || 5, text)}
                         />
+                        <UnitsPromptField
+                          key={selectedItem.id + "-hint"}
+                          needed={false}
+                          label='הערה שמופיעה מתחת לשאלה כשבוחרים יותר מאחת (לא חובה; למשל: "יש לתאר כל צמיד בנפרד")'
+                          placeholder="כתבו את ההערה..."
+                          initial={selectedItem.units_hint || ""}
+                          onSave={(text) => setUnits(true, selectedItem.max_units || 5, undefined, text)}
+                        />
                       </div>
                     )}
                   </div>
@@ -1637,7 +1691,7 @@ export default function Admin() {
                     dragging={draggingQuestion === a.id}
                     dragHandle={<span className="drag-handle" title="גרירה לשינוי הסדר" onPointerDown={(e) => startQuestionDrag(e, a)}>⠿</span>}
                     onDeleteValues={(vals) => deleteValues(a, vals, false)}
-                    onSetValueDetail={(v, k, p) => setValueDetail(a.id, v, k, p, false)}
+                    onSetValueDetail={(v, k, p, r) => setValueDetail(a.id, v, k, p, r, false)}
                     onRename={(name) => renameAttribute(a.id, name, false)}
                     onSetWeight={(w) => setWeight(a.id, w)}
                     onSetRequired={(r) => setRequired(a.id, r)}

@@ -1,9 +1,9 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { formatAnswerValue } from "../format";
 import { ISRAELI_CITIES } from "../cities";
-import { gematria, hebrewParts } from "../hebrewDate";
+import { gematria, hebrewLabel, hebrewParts } from "../hebrewDate";
 
 const STEPS = ["פריט", "פרטים", "מיקום ותאריך", "סיכום"];
 const MAX_LINKED = 4;
@@ -40,6 +40,8 @@ const MAX_LETTERS = 5;
 
 function DetailField({ v, detail, onChange }) {
   const d = detail || {};
+  const missing = useContext(ShowErrors) && v.detail_required !== false && !detailText(d);
+  const err = missing ? "input-err" : undefined;
   if (v.detail_kind === "letters_or_text") {
     const letters = d.letters?.length ? d.letters : ["", "", ""];
     const setLetter = (i, ch) => onChange({ ...d, mode: "letters", letters: letters.map((x, j) => (j === i ? ch.slice(-1) : x)) });
@@ -47,7 +49,7 @@ function DetailField({ v, detail, onChange }) {
       <div className="detail-box">
         <div className="q-label" style={{ marginBottom: 6 }}>{v.detail_prompt || "לפרט"} אותיות או שם?</div>
         <div className="opts" style={{ marginBottom: 8 }}>
-          <button type="button" className={"opt-btn" + (d.mode === "letters" ? " sel" : "")} onClick={() => onChange({ ...d, mode: "letters", letters })}>רק אותיות</button>
+          <button type="button" className={"opt-btn" + (d.mode === "letters" ? " sel" : "") + (missing && !d.mode ? " q-err" : "")} onClick={() => onChange({ ...d, mode: "letters", letters })}>רק אותיות</button>
           <button type="button" className={"opt-btn" + (d.mode === "text" ? " sel" : "")} onClick={() => onChange({ ...d, mode: "text" })}>שם</button>
         </div>
         {d.mode === "letters" && (
@@ -57,7 +59,7 @@ function DetailField({ v, detail, onChange }) {
                 <input
                   key={i}
                   type="text"
-                  className="letter-box"
+                  className={"letter-box" + (missing ? " input-err" : "")}
                   maxLength={2}
                   value={ch}
                   aria-label={`אות ${i + 1}`}
@@ -76,7 +78,7 @@ function DetailField({ v, detail, onChange }) {
           </>
         )}
         {d.mode === "text" && (
-          <input type="text" placeholder="מה השם שכתוב?" value={d.text || ""} onChange={(e) => onChange({ ...d, mode: "text", text: e.target.value })} />
+          <input type="text" className={err} placeholder="מה השם שכתוב?" value={d.text || ""} onChange={(e) => onChange({ ...d, mode: "text", text: e.target.value })} />
         )}
       </div>
     );
@@ -84,9 +86,20 @@ function DetailField({ v, detail, onChange }) {
   return (
     <div className="detail-box">
       <div className="q-label" style={{ marginBottom: 6 }}>{v.detail_prompt || `לפרט (${v.value})`}</div>
-      <input type="text" placeholder="לפרט..." value={d.text || ""} onChange={(e) => onChange({ ...d, mode: "text", text: e.target.value })} />
+      <input type="text" className={err} placeholder="לפרט..." value={d.text || ""} onChange={(e) => onChange({ ...d, mode: "text", text: e.target.value })} />
+      {missing && <div className="q-err-msg">שדה חובה</div>}
     </div>
   );
+}
+
+// a picked answer whose required description field is still empty, in any of these questions
+function detailsMissing(attrs, answers) {
+  return attrs.some((attr) => {
+    const a = answers[attr.id];
+    if (!a) return false;
+    const ids = a.value_ids || (a.value_id != null ? [a.value_id] : []);
+    return (attr.values || []).some((v) => ids.includes(v.id) && v.detail_kind && v.detail_required !== false && !detailText(a.details?.[v.id]));
+  });
 }
 
 // the text saved with an answer's follow-up ("" when nothing was filled in)
@@ -125,91 +138,128 @@ function monthDays(cursor, hebrew) {
   return { title: `${month} ${gematria(year)}`, days };
 }
 
-function Calendar({ hebrew, from, to, onPick }) {
-  const [cursor, setCursor] = useState(from || todayIso());
+// A month grid (Gregorian or Hebrew month) to pick one day; later days than today are disabled.
+function Calendar({ hebrew, selected, onPick }) {
+  const [cursor, setCursor] = useState(selected || todayIso());
   const { title, days } = monthDays(cursor, hebrew);
   const max = todayIso();
   const lead = dateOf(days[0]).getDay(); // weeks start on Sunday
-  const inRange = (iso) => from && to && iso >= from && iso <= to;
   return (
     <div className="cal">
       <div className="cal-head">
-        <button type="button" className="btn btn-sm" onClick={() => setCursor(addDays(days[0], -1))}>→</button>
+        <button type="button" className="cal-nav" title="החודש הקודם" onClick={() => setCursor(addDays(days[0], -1))}>▶</button>
         <b>{title}</b>
-        <button type="button" className="btn btn-sm" disabled={days[days.length - 1] >= max} onClick={() => setCursor(addDays(days[days.length - 1], 1))}>←</button>
+        <button type="button" className="cal-nav" title="החודש הבא" disabled={days[days.length - 1] >= max} onClick={() => setCursor(addDays(days[days.length - 1], 1))}>◀</button>
       </div>
       <div className="cal-grid">
-        {WEEKDAYS.map((w) => <div key={w} className="cal-wd">{w}</div>)}
+        {WEEKDAYS.map((w) => <div key={w} className="cal-wd">{w === "ש" ? "שבת" : w + "׳"}</div>)}
         {Array.from({ length: lead }, (_, i) => <div key={"b" + i} />)}
-        {days.map((iso) => {
-          const label = hebrew ? gematria(hebrewParts(iso).day) : dateOf(iso).getDate();
-          const sel = iso === from || iso === to;
-          return (
-            <button
-              type="button"
-              key={iso}
-              disabled={iso > max}
-              className={"cal-day" + (sel ? " sel" : inRange(iso) ? " in" : "") + (iso === max ? " today" : "")}
-              onClick={() => onPick(iso)}
-            >
-              {label}
-            </button>
-          );
-        })}
+        {days.map((iso) => (
+          <button
+            type="button"
+            key={iso}
+            disabled={iso > max}
+            className={"cal-day" + (iso === selected ? " sel" : "") + (iso === max ? " today" : "")}
+            onClick={() => onPick(iso)}
+          >
+            {hebrew ? gematria(hebrewParts(iso).day) : dateOf(iso).getDate()}
+          </button>
+        ))}
       </div>
     </div>
   );
 }
 
-// Like Nedarim Plus: first "exact date known" or "a range of up to 3 months", then the calendar.
-// Saved as one ISO day ("2026-10-30") or a range ("2026-08-01..2026-10-15") — the same in both
-// calendars, so matching compares days (overlapping ranges match).
-function DateField({ value, onChange }) {
-  const [mode, setMode] = useState(value?.date_mode || null); // "exact" | "range"
-  const [hebrew, setHebrew] = useState(value?.calendar === "hebrew");
-  const [pendingFrom, setPendingFrom] = useState(null);
-  const [error, setError] = useState(null);
-  const raw = value?.free_text || "";
-  const [from, to] = raw.includes("..") ? raw.split("..") : [raw || null, null];
-  const save = (text, m = mode) => onChange(text, hebrew ? "hebrew" : "gregorian", m);
+// One date box that opens a calendar popup with לועזי / עברי tabs (like Nedarim Plus). Shows the
+// picked day in both calendars.
+function DateInput({ label, value, onChange, invalid }) {
+  const [open, setOpen] = useState(false);
+  const [hebrew, setHebrew] = useState(false);
+  const boxRef = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => { if (!boxRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div className="date-input" ref={boxRef}>
+      <label>{label}</label>
+      <button type="button" className={"date-box" + (invalid ? " input-err" : "")} onClick={() => setOpen(!open)}>
+        {value ? (
+          <>
+            <span>{dateOf(value).toLocaleDateString("he-IL")}</span>
+            <span className="muted" style={{ fontSize: 12 }}>{hebrewLabel(value)}</span>
+          </>
+        ) : (
+          <span className="muted">לחצו לבחירת תאריך 📅</span>
+        )}
+      </button>
+      {open && (
+        <div className="date-pop">
+          <div className="date-tabs">
+            <button type="button" className={!hebrew ? "act" : ""} onClick={() => setHebrew(false)}>לועזי</button>
+            <button type="button" className={hebrew ? "act" : ""} onClick={() => setHebrew(true)}>עברי</button>
+          </div>
+          <Calendar key={hebrew ? "h" : "g"} hebrew={hebrew} selected={value} onPick={(iso) => { onChange(iso); setOpen(false); }} />
+        </div>
+      )}
+    </div>
+  );
+}
 
-  function pick(iso) {
-    setError(null);
-    if (mode === "exact") return save(iso);
-    if (!pendingFrom) {
-      setPendingFrom(iso);
-      return save("");
-    }
-    const [a, b] = iso < pendingFrom ? [iso, pendingFrom] : [pendingFrom, iso];
-    if (b > addMonths(a, MAX_RANGE_MONTHS)) return setError("הטווח ארוך משלושה חודשים — נא לצמצם.");
-    setPendingFrom(null);
-    save(a === b ? a : `${a}..${b}`);
+// Like Nedarim Plus: "exact date known" (one date box) or "a range of up to 3 months" (from / to
+// boxes). Saved as one ISO day ("2026-10-30") or a range ("2026-08-01..2026-10-15") — the same in
+// both calendars, so matching compares days (overlapping ranges match). A half-filled or invalid
+// range saves nothing, so a required date question stays unanswered.
+function DateField({ value, onChange }) {
+  const showErrors = useContext(ShowErrors);
+  const [mode, setMode] = useState(value?.date_mode || null); // "exact" | "range"
+  const raw = value?.free_text || "";
+  const [from, setFrom] = useState(raw.includes("..") ? raw.split("..")[0] : null);
+  const [to, setTo] = useState(raw.includes("..") ? raw.split("..")[1] : null);
+  const save = (text, m = mode) => onChange(text, "gregorian", m);
+
+  const rangeError =
+    from && to && to < from ? "תאריך הסיום לפני תאריך ההתחלה." :
+    from && to && to > addMonths(from, MAX_RANGE_MONTHS) ? "הטווח ארוך משלושה חודשים — נא לצמצם." : null;
+
+  function setRange(a, b) {
+    setFrom(a);
+    setTo(b);
+    const bad = !a || !b || b < a || b > addMonths(a, MAX_RANGE_MONTHS);
+    save(bad ? "" : a === b ? a : `${a}..${b}`, "range");
+  }
+
+  function choose(m) {
+    setMode(m);
+    setFrom(null);
+    setTo(null);
+    save("", m);
   }
 
   return (
     <div>
       <label className="radio-line">
-        <input type="radio" checked={mode === "exact"} onChange={() => { setMode("exact"); setPendingFrom(null); save("", "exact"); }} />
+        <input type="radio" checked={mode === "exact"} onChange={() => choose("exact")} />
         ידוע תאריך מדויק
       </label>
+      {mode === "exact" && (
+        <div className="date-fields">
+          <DateInput label="התאריך" value={raw && !raw.includes("..") ? raw : null} onChange={(iso) => save(iso, "exact")} invalid={showErrors && !raw} />
+        </div>
+      )}
       <label className="radio-line">
-        <input type="radio" checked={mode === "range"} onChange={() => { setMode("range"); setPendingFrom(null); save("", "range"); }} />
+        <input type="radio" checked={mode === "range"} onChange={() => choose("range")} />
         לא ידוע תאריך מדויק ורצוני לציין טווח משוער שלא יעלה על שלושה חודשים (נא לצמצם ככל הניתן)
       </label>
-      {mode && (
+      {mode === "range" && (
         <>
-          <div className="opts" style={{ margin: "8px 0" }}>
-            <button type="button" className={"opt-btn" + (!hebrew ? " sel" : "")} onClick={() => setHebrew(false)}>לוח לועזי</button>
-            <button type="button" className={"opt-btn" + (hebrew ? " sel" : "")} onClick={() => setHebrew(true)}>לוח עברי</button>
+          <div className="date-fields">
+            <DateInput label="מתאריך" value={from} onChange={(iso) => setRange(iso, to)} invalid={showErrors && !from} />
+            <DateInput label="עד תאריך" value={to} onChange={(iso) => setRange(from, iso)} invalid={(showErrors && !to) || !!rangeError} />
           </div>
-          {mode === "range" && (
-            <p className="muted" style={{ margin: "0 0 6px", fontSize: 13 }}>
-              {pendingFrom ? "עכשיו בחרו את תאריך הסיום" : "בחרו את תאריך ההתחלה ואז את תאריך הסיום"}
-            </p>
-          )}
-          <Calendar key={hebrew ? "h" : "g"} hebrew={hebrew} from={pendingFrom || from} to={pendingFrom ? null : to} onPick={pick} />
-          {error && <p className="err-text" style={{ margin: "6px 0 0" }}>{error}</p>}
-          {raw && <p style={{ margin: "8px 0 0", fontWeight: 600 }}>נבחר: {formatAnswerValue("תאריך", raw)}</p>}
+          {rangeError && <p className="err-text" style={{ margin: "6px 0 0" }}>{rangeError}</p>}
         </>
       )}
     </div>
@@ -726,7 +776,7 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
             item_name: item.name,
             item_answers: flattenAnswers(answers),
             contents: nestedContents.filter((c) => c.value).map((c) => c.value),
-            incomplete: Object.values(answers).some(isOtherIncomplete) || nestedContents.some((c) => c.value?.incomplete),
+            incomplete: Object.values(answers).some(isOtherIncomplete) || detailsMissing(itemAttrs, answers) || nestedContents.some((c) => c.value?.incomplete),
           }
         : null
     );
@@ -894,6 +944,7 @@ export default function CitizenWizard({ repMode = false }) {
   const multiUnit = !!itemMeta?.multi_unit && !!itemMeta.units_prompt && unitCount > 1;
   const extraUnits = multiUnit ? Array.from({ length: unitCount - 1 }, (_, i) => unitAnswers[i] || {}) : [];
   const unitIncomplete = (ans) =>
+    detailsMissing([...itemAttrs, ...activeFollowups(itemAttrs, ans)], ans) ||
     [...itemAttrs, ...activeFollowups(itemAttrs, ans)].some((a) => isOtherIncomplete(ans[a.id]) || (a.required && !isAnswered(a, ans[a.id])));
   // answered "yes" to "was it inside something?" / "items nearby?" but left a picker empty
   const linkedMissing = containerItems.some((c) => !c.value) || nearbyItems.some((n) => !n.value);
@@ -910,7 +961,10 @@ export default function CitizenWizard({ repMode = false }) {
     contents.some((c) => c.value?.incomplete) ||
     containerItems.some((c) => c.value?.incomplete) ||
     nearbyItems.some((n) => n.value?.incomplete);
-  const step2Incomplete = [...universalAttrs, ...activeFollowups(universalAttrs, answers)].some(
+  // a base question with a condition is asked only while that answer (of another question) is picked
+  const picked = pickedValueIds(answers);
+  const shownUniversal = universalAttrs.filter((a) => !a.show_if_value_id || picked.has(a.show_if_value_id));
+  const step2Incomplete = detailsMissing([...shownUniversal, ...activeFollowups(shownUniversal, answers)], answers) || [...shownUniversal, ...activeFollowups(shownUniversal, answers)].some(
     (a) => isOtherIncomplete(answers[a.id]) || (a.required && !isAnswered(a, answers[a.id]))
   );
 
@@ -929,7 +983,7 @@ export default function CitizenWizard({ repMode = false }) {
   async function submit() {
     // a question's follow-ups are saved with it (flattenAnswers drops those whose answer isn't picked)
     const itemAttrIds = new Set([...itemAttrs, ...activeFollowups(itemAttrs, answers)].map((a) => a.id));
-    const universalAttrIds = new Set([...universalAttrs, ...activeFollowups(universalAttrs, answers)].map((a) => a.id));
+    const universalAttrIds = new Set([...shownUniversal, ...activeFollowups(shownUniversal, answers)].map((a) => a.id));
     const pick = (ids) => Object.fromEntries(Object.entries(answers).filter(([k]) => ids.has(Number(k))));
 
     const payload = {
@@ -1043,7 +1097,7 @@ export default function CitizenWizard({ repMode = false }) {
                     </button>
                   ))}
                 </div>
-                {unitCount > 1 && <p className="muted" style={{ margin: "6px 0 0" }}>יש לתאר כל {itemName} בנפרד. כל אחת תקבל התאמות משלה.</p>}
+                {unitCount > 1 && itemMeta.units_hint && <p className="muted" style={{ margin: "6px 0 0" }}>{itemMeta.units_hint}</p>}
               </div>
             )}
             {itemAttrs.length === 0 && <p className="muted">לפריט זה אין שאלות נוספות.</p>}
@@ -1123,7 +1177,7 @@ export default function CitizenWizard({ repMode = false }) {
       <div className="card" style={{ display: step === 2 ? undefined : "none" }}>
           <div className="card-h">מיקום ותאריך</div>
           <div className="card-b">
-            {universalAttrs.map((attr, i) => (
+            {shownUniversal.map((attr, i) => (
               <QuestionBlock key={attr.id} attr={attr} answered={isAnswered(attr, answers[attr.id])}>
                 <div className="q-label"><span className="q-num">{i + 1}</span>{attr.name}{attr.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
                 <AttributeField attr={attr} value={answers[attr.id]} onChange={setAnswer} allAnswers={answers} onAnswer={setAnswer} />
@@ -1157,7 +1211,7 @@ export default function CitizenWizard({ repMode = false }) {
                   </span>
                 </div>
               ))}
-              {[...activeFollowups(itemAttrs, answers), ...activeFollowups(universalAttrs, answers)].map((fu) => answers[fu.id] && (
+              {[...activeFollowups(itemAttrs, answers), ...activeFollowups(shownUniversal, answers)].map((fu) => answers[fu.id] && (
                 <div className="sum-row" key={fu.id}>
                   <span className="sum-k">↳ {fu.name}</span>
                   <span>
@@ -1169,7 +1223,7 @@ export default function CitizenWizard({ repMode = false }) {
                   </span>
                 </div>
               ))}
-              {universalAttrs.map((attr) => answers[attr.id] && (
+              {shownUniversal.map((attr) => answers[attr.id] && (
                 <div className="sum-row" key={attr.id}>
                   <span className="sum-k">{attr.name}</span>
                   <span>{attr.values?.find((v) => v.id === answers[attr.id].value_id)?.value || formatAnswerValue(attr.name, answers[attr.id].free_text)}</span>

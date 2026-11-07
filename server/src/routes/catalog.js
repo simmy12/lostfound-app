@@ -66,7 +66,7 @@ router.get("/items/:itemId", asyncHandler(async (req, res) => {
   const itemId = parseId(req, res, "itemId");
   if (itemId == null) return;
   const r = await pool.query(
-    "SELECT id, name, can_be_contained, can_have_nearby, can_contain_items, is_other_placeholder, multi_unit, max_units, units_prompt FROM items WHERE id = $1",
+    "SELECT id, name, can_be_contained, can_have_nearby, can_contain_items, is_other_placeholder, multi_unit, max_units, units_prompt, units_hint FROM items WHERE id = $1",
     [itemId]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
@@ -95,7 +95,7 @@ router.get("/contact-fields", asyncHandler(async (req, res) => {
 // universal attributes shown on every report (location/date step)
 router.get("/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, ua.display_order, ua.weight, ua.required, ua.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.show_if_value_id
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );
