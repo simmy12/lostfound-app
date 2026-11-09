@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { UI_TEXTS } from "../uiTexts";
 
 const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר", date: "תאריך" };
 const OTHER_VALUE_MSG = 'אין צורך להוסיף "אחר" כתשובה. כדי לאפשר למשתמש לבחור "אחר" ולפרט, סמנו את התיבה "אפשר אחר" בשאלה.';
@@ -210,6 +211,63 @@ function ContactFieldsPanel({ onClose }) {
           </select>
           <button className="btn btn-sm btn-pr" style={{ whiteSpace: "nowrap" }} onClick={add} disabled={!newLabel.trim()}>+ הוסף</button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// One fixed text of the report form: edit and save, or go back to the original wording
+function UiTextRow({ def, saved, onSaved }) {
+  const current = saved || def.default;
+  const [text, setText] = useState(current);
+  const [status, setStatus] = useState(null);
+  useEffect(() => setText(current), [current]);
+  const dirty = text.trim() !== current;
+
+  async function save(value) {
+    try {
+      await api.adminSetUiText(def.key, value === def.default ? "" : value);
+      onSaved(def.key, value === def.default ? undefined : value);
+      setStatus("✓ נשמר");
+      setTimeout(() => setStatus(null), 2000);
+    } catch {
+      setStatus("השמירה נכשלה");
+    }
+  }
+
+  return (
+    <div>
+      <label>{def.where}</label>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <input type="text" value={text} onChange={(e) => { setText(e.target.value); setStatus(null); }} style={{ flex: "1 1 260px" }} />
+        {dirty && <button className="btn btn-sm btn-pr" onClick={() => save(text.trim())} disabled={!text.trim()}>שמור</button>}
+        {dirty && <button className="btn btn-sm" onClick={() => setText(current)}>ביטול</button>}
+        {!dirty && saved && <button className="btn btn-sm btn-soft" onClick={() => save(def.default)}>חזרה לניסוח המקורי</button>}
+        {status && <span className="muted">{status}</span>}
+      </div>
+    </div>
+  );
+}
+
+function UiTextsPanel({ onClose }) {
+  const [saved, setSaved] = useState(null);
+  useEffect(() => { api.getUiTexts().then(setSaved); }, []);
+  const onSaved = (key, value) => setSaved((p) => ({ ...p, [key]: value }));
+  return (
+    <div className="admin-panel">
+      <div className="admin-panel-h" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <span>✏️ טקסטים קבועים בטופס הדיווח</span>
+        <button className="btn btn-sm" onClick={onClose}>סגור</button>
+      </div>
+      <div className="admin-section">
+        <p className="muted" style={{ marginTop: 0 }}>
+          הניסוח כאן משותף לכל הפריטים. במקום [פריט] יופיע שם הפריט, ובמקום [איבדת/מצאת] המילה המתאימה.
+        </p>
+        {saved && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {UI_TEXTS.map((def) => <UiTextRow key={def.key} def={def} saved={saved[def.key]} onSaved={onSaved} />)}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -945,7 +1003,7 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
   }
 
   const isChoice = attr.input_type === "single" || attr.input_type === "multi";
-  const isCity = attr.name === "עיר"; // free text, but its values are extra autocomplete cities
+  const isCity = attr.is_city; // free text, but its values are extra autocomplete cities
   const [copyOpen, setCopyOpen] = useState(false);
   const [copyLists, setCopyLists] = useState([]);
   const [copyFrom, setCopyFrom] = useState(null);
@@ -1215,7 +1273,7 @@ export default function Admin() {
   const [newItemSub, setNewItemSub] = useState(null);
   const [newItemName, setNewItemName] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
-  const [contactsOpen, setContactsOpen] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false); // false | true (contact fields) | "texts" (fixed texts)
 
   function loadItems() { return api.adminListItems().then((r) => { setItems(r); setItemsLoaded(true); }); }
   function loadUniversal() { api.adminGetUniversalAttributes().then(setUniversal); }
@@ -1561,6 +1619,9 @@ export default function Admin() {
             <button className="admin-add-btn" onClick={() => { setContactsOpen(true); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
               📇 עריכת פרטי קשר בטופס
             </button>
+            <button className="admin-add-btn" style={{ marginTop: 8 }} onClick={() => { setContactsOpen("texts"); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
+              ✏️ עריכת טקסטים קבועים בטופס
+            </button>
           </div>
 
         </div>
@@ -1568,7 +1629,8 @@ export default function Admin() {
         <div style={{ minWidth: 0 }}>
           {bulkOpen && <BulkAddPanel items={visibleItems} onClose={() => setBulkOpen(false)} />}
 
-          {contactsOpen && <ContactFieldsPanel onClose={() => setContactsOpen(false)} />}
+          {contactsOpen === true && <ContactFieldsPanel onClose={() => setContactsOpen(false)} />}
+          {contactsOpen === "texts" && <UiTextsPanel onClose={() => setContactsOpen(false)} />}
 
           {!bulkOpen && !contactsOpen && !selectedItem && !selectedUniversal && (
             <div className="admin-panel">

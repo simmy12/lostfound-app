@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { formatAnswerValue } from "../format";
+import { UiTexts, makeText, useText } from "../uiTexts";
 import { ISRAELI_CITIES } from "../cities";
 import { gematria, hebrewLabel, hebrewParts } from "../hebrewDate";
 
@@ -314,6 +315,7 @@ function shrinkImage(file, maxSide = 1280) {
 }
 
 function PhotoPicker({ photos, setPhotos }) {
+  const text = useText();
   const [error, setError] = useState(null);
   async function add(e) {
     setError(null);
@@ -328,7 +330,7 @@ function PhotoPicker({ photos, setPhotos }) {
   }
   return (
     <div className="q-block">
-      <label>תמונות של הפריט (לא חובה, עד {MAX_PHOTOS})</label>
+      <label>{text("photos_label")} (לא חובה, עד {MAX_PHOTOS})</label>
       <div className="photo-row">
         {photos.map((p, i) => (
           <div className="photo-thumb" key={i}>
@@ -500,7 +502,7 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
       />
     );
   }
-  if (attr.input_type === "date" || attr.name.includes("תאריך")) {
+  if (attr.input_type === "date") {
     return (
       <DateField
         value={value}
@@ -508,7 +510,7 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
       />
     );
   }
-  if (attr.name === "עיר") {
+  if (attr.is_city) {
     return <CityField attr={attr} value={value} onChange={onChange} />;
   }
   return (
@@ -585,7 +587,8 @@ function QuestionBlock({ attr, answered, children }) {
 // Lets the reporter find an item either by browsing category -> sub-category -> item, or by
 // typing a free-text search across the whole catalog — one method at a time, toggled by a tab bar.
 // Reports the chosen item ({id, name}) up via onSelect; null when nothing is chosen (yet).
-function ItemPicker({ categories, searchLabel = "איזה פריט?", onSelect, selectedItemId }) {
+function ItemPicker({ categories, searchLabel, onSelect, selectedItemId }) {
+  const text = useText();
   const [mode, setMode] = useState("search"); // search first — it's the fastest path for most people
   const [mainId, setMainId] = useState(null);
   const [subId, setSubId] = useState(null);
@@ -686,7 +689,7 @@ function ItemPicker({ categories, searchLabel = "איזה פריט?", onSelect, 
 
       {mode === "search" && (
         <div className="q-block">
-          <label>{searchLabel}</label>
+          <label>{searchLabel || text("which_item")}</label>
           <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="למשל: מעיל, ארנק, משקפיים..." autoFocus />
           {query.trim() && searching && <div className="loading"><span className="spinner" /> מחפש...</div>}
           {searchResults.length > 0 && (
@@ -750,6 +753,7 @@ function ContainerPicker({ forItemId, categories, onSelect, selectedItemId }) {
 // container item can itself contain things, offer adding up to 3 more items found in that same
 // container (the original item already takes up one of its 4 slots).
 function SubReportPicker({ categories, label, onChange, onRemove, containerMode, containerFor, allowNestedContents, originalItemName }) {
+  const text = useText();
   const [item, setItem] = useState(null); // {id, name}
   const [itemMeta, setItemMeta] = useState(null);
   const [itemAttrs, setItemAttrs] = useState([]);
@@ -817,12 +821,12 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
         {allowNestedContents && itemMeta?.can_contain_items && (
           <div style={{ border: "1px dashed var(--border)", borderRadius: 8, padding: 10, marginTop: 10 }}>
             <div className="q-block">
-              <div className="q-label">תכולת ה{itemMeta.name || item.name}:</div>
+              <div className="q-label">{text("contents_of", { "פריט": itemMeta.name || item.name })}</div>
               <div className="nested-orig">1. {originalItemName} (הפריט המקורי)</div>
             </div>
             <LinkedItemsList
-              title="פריט"
-              prompt={`האם היו עוד דברים בתוך ה${itemMeta.name || "פריט"}?`}
+              title={text("contents_title")}
+              prompt={text("more_contents_prompt", { "פריט": itemMeta.name || "פריט" })}
               hint="ניתן להוסיף עד 3 פריטים נוספים שהיו יחד עם הפריט המקורי."
               items={nestedContents}
               setItems={setNestedContents}
@@ -916,6 +920,9 @@ export default function CitizenWizard({ repMode = false }) {
   const [containerItems, setContainerItems] = useState([]); // "was it inside something" — max 1
   const [nearbyItems, setNearbyItems] = useState([]); // "items found nearby"
 
+  const [uiTexts, setUiTexts] = useState({}); // fixed wording the admin changed
+  const text = makeText(uiTexts);
+  useEffect(() => { api.getUiTexts().then(setUiTexts).catch(() => {}); }, []); // falls back to the defaults
   useEffect(() => { api.getCategories().then(setCategories); }, []);
   useEffect(() => { api.getUniversalAttributes().then(setUniversalAttrs); }, []);
   useEffect(() => { api.getContactFields().then(setContactFields); }, []);
@@ -1021,6 +1028,7 @@ export default function CitizenWizard({ repMode = false }) {
   }
 
   return (
+    <UiTexts.Provider value={uiTexts}>
     <ShowErrors.Provider value={showErrors}>
     <div className="page page-center">
       {repMode && (
@@ -1030,7 +1038,7 @@ export default function CitizenWizard({ repMode = false }) {
         </div>
       )}
       <datalist id="cities-datalist">
-        {[...ISRAELI_CITIES, ...(universalAttrs.find((a) => a.name === "עיר")?.values || []).map((v) => v.value).filter((v) => !ISRAELI_CITIES.includes(v))].map((c) => <option key={c} value={c} />)}
+        {[...ISRAELI_CITIES, ...(universalAttrs.find((a) => a.is_city)?.values || []).map((v) => v.value).filter((v) => !ISRAELI_CITIES.includes(v))].map((c) => <option key={c} value={c} />)}
       </datalist>
       <div className="progress-wrap">
         {STEPS.map((s, i) => (
@@ -1060,7 +1068,7 @@ export default function CitizenWizard({ repMode = false }) {
 
             {itemMeta?.is_other_placeholder && (
               <div className="q-block">
-                <label>מה בעצם {type === "lost" ? "איבדת" : "מצאת"}? (שדה חובה)</label>
+                <label>{text("other_item_prompt", { "איבדת/מצאת": type === "lost" ? "איבדת" : "מצאת" })}</label>
                 <input
                   type="text"
                   className={showErrors && !otherItemText.trim() ? "input-err" : undefined}
@@ -1121,8 +1129,8 @@ export default function CitizenWizard({ repMode = false }) {
 
             {itemMeta?.can_contain_items && (
               <LinkedItemsList
-                title="פריט"
-                prompt={`האם היו דברים בתוך ה${itemName}?`}
+                title={text("contents_title")}
+                prompt={text("contents_prompt", { "פריט": itemName })}
                 hint={`יש להזין לפחות ${MIN_CONTENTS} פריטים (ניתן עד ${MAX_CONTENTS})`}
                 maxItems={MAX_CONTENTS}
                 minItems={MIN_CONTENTS}
@@ -1134,8 +1142,8 @@ export default function CitizenWizard({ repMode = false }) {
 
             {itemMeta?.can_be_contained && (
               <LinkedItemsList
-                title="בתוך מה היה?"
-                prompt={`האם ה${itemName} היה בתוך משהו (תיק, מזוודה וכד')?`}
+                title={text("container_title")}
+                prompt={text("contained_prompt", { "פריט": itemName })}
                 containerMode
                 containerFor={item?.id}
                 allowNestedContents
@@ -1152,8 +1160,8 @@ export default function CitizenWizard({ repMode = false }) {
 
             {itemMeta?.can_have_nearby && (
               <LinkedItemsList
-                title="פריט סמוך"
-                prompt={`האם היו פריטים נוספים ליד ה${containerItems[0]?.value?.item_name || itemName} שנראים ששייכים לאותו אדם?`}
+                title={text("nearby_title")}
+                prompt={text("nearby_prompt", { "פריט": containerItems[0]?.value?.item_name || itemName })}
                 items={nearbyItems}
                 setItems={setNearbyItems}
                 categories={categories}
@@ -1162,7 +1170,7 @@ export default function CitizenWizard({ repMode = false }) {
 
             <PhotoPicker photos={photos} setPhotos={setPhotos} />
             <div className="q-block">
-              <label>תיאור נוסף/הערה</label>
+              <label>{text("free_text_label")}</label>
               <textarea value={freeText} onChange={(e) => setFreeText(e.target.value)} placeholder="פרטים נוספים שיכולים לעזור לזהות את הפריט..." />
             </div>
             {showErrors && linkedMissing && <p className="err-text">ענית "כן" — יש לבחור את הפריט, או לסמן "לא".</p>}
@@ -1207,7 +1215,7 @@ export default function CitizenWizard({ repMode = false }) {
                             .filter((v) => answers[attr.id].value_ids.includes(v.id))
                             .map((v) => (detailText(answers[attr.id].details?.[v.id]) ? `${v.value} (${detailText(answers[attr.id].details[v.id])})` : v.value))
                             .join(", ")
-                        : attr.values?.find((v) => v.id === answers[attr.id].value_id)?.value || formatAnswerValue(attr.name, answers[attr.id].free_text)}
+                        : attr.values?.find((v) => v.id === answers[attr.id].value_id)?.value || formatAnswerValue(attr.input_type === "date" ? "תאריך" : attr.name, answers[attr.id].free_text)}
                   </span>
                 </div>
               ))}
@@ -1226,10 +1234,10 @@ export default function CitizenWizard({ repMode = false }) {
               {shownUniversal.map((attr) => answers[attr.id] && (
                 <div className="sum-row" key={attr.id}>
                   <span className="sum-k">{attr.name}</span>
-                  <span>{attr.values?.find((v) => v.id === answers[attr.id].value_id)?.value || formatAnswerValue(attr.name, answers[attr.id].free_text)}</span>
+                  <span>{attr.values?.find((v) => v.id === answers[attr.id].value_id)?.value || formatAnswerValue(attr.input_type === "date" ? "תאריך" : attr.name, answers[attr.id].free_text)}</span>
                 </div>
               ))}
-              {freeText && <div className="sum-row"><span className="sum-k">תיאור נוסף/הערה</span><span>{freeText}</span></div>}
+              {freeText && <div className="sum-row"><span className="sum-k">{text("free_text_label")}</span><span>{freeText}</span></div>}
               {photos.length > 0 && <div className="sum-row"><span className="sum-k">תמונות</span><span>{photos.length}</span></div>}
               {contents.filter((c) => c.value).length > 0 && (
                 <div className="sum-row"><span className="sum-k">תכולה שדווחה בנפרד</span><span>{contents.length} פריטים</span></div>
@@ -1287,5 +1295,6 @@ export default function CitizenWizard({ repMode = false }) {
       </div>
     </div>
     </ShowErrors.Provider>
+    </UiTexts.Provider>
   );
 }

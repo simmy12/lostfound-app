@@ -174,7 +174,7 @@ router.get("/reports", asyncHandler(async (req, res) => {
      WHERE rav.report_id = r.id AND a.name = 'אזור ארץ' AND av.value = ${p(region)})`);
   if (city) clauses.push(`EXISTS (SELECT 1 FROM report_attribute_values rav
      JOIN attributes a ON a.id = rav.attribute_id
-     WHERE rav.report_id = r.id AND a.name = 'עיר' AND rav.free_text ILIKE ${p("%" + city + "%")})`);
+     WHERE rav.report_id = r.id AND a.is_city AND rav.free_text ILIKE ${p("%" + city + "%")})`);
 
   const where = clauses.length ? "WHERE " + clauses.join(" AND ") : "";
   const sql = `

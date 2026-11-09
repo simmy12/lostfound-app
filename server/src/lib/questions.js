@@ -18,7 +18,7 @@ async function attachValues(db, attrs) {
   const values = await valuesOf(db, attrs.map((a) => a.id));
   const fuR = values.length
     ? await db.query(
-        `SELECT id, name, input_type, max_select, parent_value_id,
+        `SELECT id, name, input_type, max_select, is_city, parent_value_id,
                 followup_required AS required, followup_allow_other AS allow_other, followup_weight AS weight
          FROM attributes WHERE parent_value_id = ANY($1::int[]) ORDER BY followup_order, id`,
         [values.map((v) => v.id)]

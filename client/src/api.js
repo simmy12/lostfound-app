@@ -21,6 +21,8 @@ export const api = {
   getItemAttributes: (itemId) => req(`/items/${itemId}/attributes`),
   getUniversalAttributes: () => req("/universal-attributes"),
   getContactFields: () => req("/contact-fields"),
+  getUiTexts: () => req("/ui-texts"),
+  adminSetUiText: (key, value) => req(`/admin/ui-texts/${key}`, { method: "PUT", body: JSON.stringify({ value }) }),
   photoUrl: (reportId, photoId) => `${BASE}/reports/${reportId}/photos/${photoId}`,
 
   createReport: (payload) => req("/reports", { method: "POST", body: JSON.stringify(payload) }),

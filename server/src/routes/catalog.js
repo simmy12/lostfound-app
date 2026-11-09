@@ -78,7 +78,7 @@ router.get("/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const itemId = parseId(req, res, "itemId");
   if (itemId == null) return;
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, ia.display_order, ia.weight, ia.required, ia.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ia.display_order, ia.weight, ia.required, ia.allow_other
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [itemId]
@@ -92,10 +92,16 @@ router.get("/contact-fields", asyncHandler(async (req, res) => {
   res.json(r.rows);
 }));
 
+// the report form's fixed wording the admin changed: { key: text }
+router.get("/ui-texts", asyncHandler(async (req, res) => {
+  const r = await pool.query(`SELECT key, value FROM ui_texts`);
+  res.json(Object.fromEntries(r.rows.map((x) => [x.key, x.value])));
+}));
+
 // universal attributes shown on every report (location/date step)
 router.get("/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.show_if_value_id
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.show_if_value_id
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

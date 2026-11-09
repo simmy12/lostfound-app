@@ -90,13 +90,14 @@ async function linkToItem(db, attributeId, itemId) {
 // answers in order, each with its follow-up ("מבקש פירוט") settings
 async function copyAttribute(db, sourceId, parentValueId = null) {
   const a = await db.query(
-    `SELECT name, input_type, max_select, followup_order, followup_required, followup_allow_other, followup_weight
+    `SELECT name, input_type, max_select, is_city, followup_order, followup_required, followup_allow_other, followup_weight
      FROM attributes WHERE id = $1`,
     [sourceId]
   );
   if (!a.rows.length) return null;
   const src = a.rows[0];
   const id = await createAttribute(db, { ...src, scope: "item", values: [] });
+  if (src.is_city) await db.query(`UPDATE attributes SET is_city = true WHERE id = $1`, [id]);
   if (parentValueId) {
     await db.query(
       `UPDATE attributes SET parent_value_id = $1, followup_order = $2, followup_required = $3, followup_allow_other = $4, followup_weight = $5
@@ -389,6 +390,19 @@ router.put("/admin/universal-attributes-order", asyncHandler(async (req, res) =>
   res.json({ ok: true });
 }));
 
+// set one of the report form's fixed texts; an empty value goes back to the default wording
+router.put("/admin/ui-texts/:key", asyncHandler(async (req, res) => {
+  const value = (req.body.value || "").trim();
+  if (!value) await pool.query(`DELETE FROM ui_texts WHERE key = $1`, [req.params.key]);
+  else {
+    await pool.query(
+      `INSERT INTO ui_texts (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2`,
+      [req.params.key, value]
+    );
+  }
+  res.json({ ok: true });
+}));
+
 // ---- the "פרטי קשר" section: admin-defined fields ----
 const CONTACT_TYPES = ["text", "tel", "email"];
 
@@ -490,7 +504,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
 // one item's questions for the admin editor — like the public endpoint, plus allow_other
 router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, ia.display_order, ia.weight, ia.required, ia.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ia.display_order, ia.weight, ia.required, ia.allow_other
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [req.params.itemId]
@@ -500,7 +514,7 @@ router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
 
 router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.show_if_value_id
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.show_if_value_id
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

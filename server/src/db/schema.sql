@@ -56,6 +56,7 @@ CREATE TABLE attributes (
   input_type TEXT NOT NULL DEFAULT 'single' CHECK (input_type IN ('single','multi','text','number','boolean')),
   scope      TEXT NOT NULL DEFAULT 'item' CHECK (scope IN ('item','universal')),
   max_select INTEGER NOT NULL DEFAULT 2, -- how many answers a 'multi' question allows
+  is_city    BOOLEAN NOT NULL DEFAULT false, -- the city question, whatever its wording (city list, up to 3 cities, rep's city search)
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -147,6 +148,12 @@ CREATE TABLE report_nearby_links (
   report_id_b INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
   CHECK (report_id_a < report_id_b),
   PRIMARY KEY (report_id_a, report_id_b)
+);
+
+-- report form's fixed wording changed by the admin; defaults live in client/src/uiTexts.js
+CREATE TABLE ui_texts (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE INDEX idx_items_sub ON items(sub_id);
