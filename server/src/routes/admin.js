@@ -2,6 +2,8 @@ const express = require("express");
 const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
 const { attachValues } = require("../lib/questions");
+const { writeBackup } = require("../lib/backup");
+const crypto = require("crypto");
 
 const router = express.Router();
 
@@ -388,6 +390,35 @@ router.put("/admin/universal-attributes-order", asyncHandler(async (req, res) =>
     [attribute_ids]
   );
   res.json({ ok: true });
+}));
+
+const sha = (s) => crypto.createHash("sha256").update(String(s)).digest();
+
+// download a full backup as a .sql file. The admin screen has no login, and this hands over every
+// reporter's details, so it has its own password (BACKUP_PASSWORD on the server).
+router.post("/admin/backup", asyncHandler(async (req, res) => {
+  const expected = process.env.BACKUP_PASSWORD;
+  if (!expected) return res.status(503).json({ error: "BACKUP_PASSWORD is not set" });
+  if (!crypto.timingSafeEqual(sha(req.body.password || ""), sha(expected))) return res.status(401).json({ error: "wrong password" });
+
+  res.set("Content-Type", "application/sql; charset=utf-8");
+  res.set("Content-Disposition", `attachment; filename="backup-${new Date().toISOString().slice(0, 10)}.sql"`);
+  const write = (chunk) => new Promise((resolve, reject) => {
+    if (res.destroyed) return reject(new Error("client disconnected"));
+    if (res.write(chunk)) return resolve();
+    const done = (err) => { res.off("drain", onDrain); res.off("close", onClose); err ? reject(err) : resolve(); };
+    const onDrain = () => done();
+    const onClose = () => done(new Error("client disconnected"));
+    res.once("drain", onDrain);
+    res.once("close", onClose);
+  });
+  try {
+    await writeBackup(write);
+    res.end();
+  } catch (e) {
+    console.error("backup failed:", e.message);
+    res.destroy(); // breaks the download, so a partial file is never mistaken for a backup
+  }
 }));
 
 // set one of the report form's fixed texts; an empty value goes back to the default wording

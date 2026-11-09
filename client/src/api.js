@@ -22,6 +22,16 @@ export const api = {
   getUniversalAttributes: () => req("/universal-attributes"),
   getContactFields: () => req("/contact-fields"),
   getUiTexts: () => req("/ui-texts"),
+  // the whole backup file as a blob; throws with the status code in the message
+  adminBackup: async (password) => {
+    const res = await fetch(BASE + "/admin/backup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    return res.blob();
+  },
   adminSetUiText: (key, value) => req(`/admin/ui-texts/${key}`, { method: "PUT", body: JSON.stringify({ value }) }),
   photoUrl: (reportId, photoId) => `${BASE}/reports/${reportId}/photos/${photoId}`,
 

@@ -216,6 +216,34 @@ function ContactFieldsPanel({ onClose }) {
   );
 }
 
+// Downloads a full backup of the database as a .sql file, after asking for the backup password
+function BackupButton() {
+  const [busy, setBusy] = useState(false);
+  async function download() {
+    const password = window.prompt("סיסמת הגיבוי:");
+    if (!password) return;
+    setBusy(true);
+    try {
+      const blob = await api.adminBackup(password);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `backup-${new Date().toISOString().slice(0, 10)}.sql`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+      window.alert(e.message === "401" ? "הסיסמה שגויה." : e.message === "503" ? "עדיין לא הוגדרה סיסמת גיבוי בשרת." : "הגיבוי נכשל, הקובץ לא ירד. נסו שוב.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <button className="admin-add-btn" style={{ marginTop: 8 }} onClick={download} disabled={busy}>
+      {busy ? "מכין גיבוי..." : "💾 הורדת גיבוי מלא (קובץ SQL)"}
+    </button>
+  );
+}
+
 // One fixed text of the report form: edit and save, or go back to the original wording
 function UiTextRow({ def, saved, onSaved }) {
   const current = saved || def.default;
@@ -1622,6 +1650,7 @@ export default function Admin() {
             <button className="admin-add-btn" style={{ marginTop: 8 }} onClick={() => { setContactsOpen("texts"); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
               ✏️ עריכת טקסטים קבועים בטופס
             </button>
+            <BackupButton />
           </div>
 
         </div>
