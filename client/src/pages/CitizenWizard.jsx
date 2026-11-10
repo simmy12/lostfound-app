@@ -11,6 +11,17 @@ const MAX_LINKED = 4;
 // "what was inside it?" — once the reporter answers yes, at least MIN_CONTENTS items are required
 const MAX_CONTENTS = 5;
 const MIN_CONTENTS = 2;
+// where the automatic "אחר" goes: last, unless the question sorts its answers א-ב and the admin
+// put "אחר" first or inside the sorting (before the first answer that sorts after it)
+const hebrewCollator = new Intl.Collator("he", { numeric: true, sensitivity: "base" });
+function otherIndex(attr, list) {
+  const pos = attr.sort_alpha ? attr.other_position : "end";
+  if (pos === "start") return 0;
+  if (pos !== "sorted") return list.length;
+  const i = list.findIndex((v) => v.pin === "end" || (v.pin !== "start" && hebrewCollator.compare(v.value, "אחר") > 0));
+  return i < 0 ? list.length : i;
+}
+
 const VALUE_SEARCH_MIN = 12; // from this many answer options, offer a search box above them
 
 // true once the reporter pressed "המשך" on a step that still has missing fields — from then on
@@ -435,6 +446,17 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
     const q = search.trim();
     // already-picked answers stay visible while searching, so they can still be un-picked
     const shown = searchable && q ? attr.values.filter((v) => v.value.includes(q) || selected.includes(v.id)) : attr.values;
+    const otherBtn = attr.allow_other !== false && (
+      <button
+        key="other"
+        type="button"
+        className={"opt-btn" + (isOther ? " sel" : "")}
+        onClick={() => onChange({ attribute_id: attr.id, value_ids: isOther ? selected : [], isOther: !isOther, free_text: value?.free_text, details: value?.details })}
+      >
+        אחר
+      </button>
+    );
+    const otherAt = otherIndex(attr, shown);
     return (
       <div>
         {searchable && (
@@ -442,10 +464,10 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
         )}
         {searchable && q && !shown.length && <p className="muted" style={{ margin: "4px 0" }}>לא נמצאו תשובות מתאימות.</p>}
         <div className="opts">
-          {shown.map((v) => {
+          {shown.map((v, i) => {
             const isSel = selected.includes(v.id);
             const disabled = !isSel && atCap;
-            return (
+            return [i === otherAt && otherBtn, (
               <button
                 key={v.id}
                 type="button"
@@ -460,17 +482,9 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
               >
                 {v.value}
               </button>
-            );
+            )];
           })}
-          {attr.allow_other !== false && (
-            <button
-              type="button"
-              className={"opt-btn" + (isOther ? " sel" : "")}
-              onClick={() => onChange({ attribute_id: attr.id, value_ids: isOther ? selected : [], isOther: !isOther, free_text: value?.free_text, details: value?.details })}
-            >
-              אחר
-            </button>
-          )}
+          {otherAt >= shown.length && otherBtn}
         </div>
         {attr.values.filter((v) => v.detail_kind && selected.includes(v.id)).map((v) => (
           <DetailField

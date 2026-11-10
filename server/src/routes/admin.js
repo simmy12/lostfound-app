@@ -92,14 +92,14 @@ async function linkToItem(db, attributeId, itemId) {
 // answers in order, each with its follow-up ("מבקש פירוט") settings
 async function copyAttribute(db, sourceId, parentValueId = null) {
   const a = await db.query(
-    `SELECT name, input_type, max_select, is_city, followup_order, followup_required, followup_allow_other, followup_weight
+    `SELECT name, input_type, max_select, is_city, sort_alpha, other_position, followup_order, followup_required, followup_allow_other, followup_weight
      FROM attributes WHERE id = $1`,
     [sourceId]
   );
   if (!a.rows.length) return null;
   const src = a.rows[0];
   const id = await createAttribute(db, { ...src, scope: "item", values: [] });
-  if (src.is_city) await db.query(`UPDATE attributes SET is_city = true WHERE id = $1`, [id]);
+  await db.query(`UPDATE attributes SET is_city = $1, sort_alpha = $2, other_position = $3 WHERE id = $4`, [src.is_city, src.sort_alpha, src.other_position, id]);
   if (parentValueId) {
     await db.query(
       `UPDATE attributes SET parent_value_id = $1, followup_order = $2, followup_required = $3, followup_allow_other = $4, followup_weight = $5
@@ -108,8 +108,8 @@ async function copyAttribute(db, sourceId, parentValueId = null) {
     );
   }
   const copied = await db.query(
-    `INSERT INTO attribute_values (attribute_id, value, display_order, detail_kind, detail_prompt)
-     SELECT $1, value, display_order, detail_kind, detail_prompt
+    `INSERT INTO attribute_values (attribute_id, value, display_order, detail_kind, detail_prompt, pin)
+     SELECT $1, value, display_order, detail_kind, detail_prompt, pin
      FROM attribute_values WHERE attribute_id = $2 AND NOT hidden
      RETURNING id, value`,
     [id, sourceId]
@@ -349,6 +349,27 @@ router.put("/admin/attribute-values/:id", asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// א-ב sorting of a question's answers, and where its automatic "אחר" goes then
+router.put("/admin/attributes/:id/sorting", asyncHandler(async (req, res) => {
+  const { sort_alpha } = req.body;
+  const pos = req.body.other_position;
+  if (pos != null && !["end", "start", "sorted"].includes(pos)) return res.status(400).json({ error: "invalid other_position" });
+  const r = await pool.query(
+    `UPDATE attributes SET sort_alpha = COALESCE($1, sort_alpha), other_position = COALESCE($2, other_position) WHERE id = $3 RETURNING id`,
+    [sort_alpha ?? null, pos ?? null, req.params.id]
+  );
+  if (!r.rows.length) return res.status(404).json({ error: "not found" });
+  res.json({ ok: true });
+}));
+
+// keep one answer at the start or the end of a sorted list (pin: "start" / "end" / null)
+router.put("/admin/attribute-values/:id/pin", asyncHandler(async (req, res) => {
+  const pin = req.body.pin || null;
+  if (pin && !["start", "end"].includes(pin)) return res.status(400).json({ error: "invalid pin" });
+  await pool.query(`UPDATE attribute_values SET pin = $1 WHERE id = $2`, [pin, req.params.id]);
+  res.json({ ok: true });
+}));
+
 // ---- follow-up questions: asked only when a given answer is picked ----
 
 router.post("/admin/attribute-values/:id/followups", asyncHandler(async (req, res) => {
@@ -535,7 +556,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
 // one item's questions for the admin editor — like the public endpoint, plus allow_other
 router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ia.display_order, ia.weight, ia.required, ia.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [req.params.itemId]
@@ -545,7 +566,7 @@ router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
 
 router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.show_if_value_id
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.show_if_value_id
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

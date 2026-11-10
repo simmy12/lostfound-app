@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { UI_TEXTS } from "../uiTexts";
 
+// 📌 cycles an answer's fixed place in a sorted list: none -> last -> first -> none
+const NEXT_PIN = { "": "end", end: "start", start: null };
+
 const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר", date: "תאריך" };
 const OTHER_VALUE_MSG = 'אין צורך להוסיף "אחר" כתשובה. כדי לאפשר למשתמש לבחור "אחר" ולפרט, סמנו את התיבה "אפשר אחר" בשאלה.';
 const startsWithOther = (v) => v.trim().startsWith("אחר");
@@ -112,6 +115,7 @@ function InlineEdit({ initial, onSave, onCancel, width = 140 }) {
 function FollowupsEditor({ value, onChanged, onClose }) {
   const done = () => onChanged();
   const handlersFor = (fu) => ({
+    onReload: done,
     onRename: (n) => api.adminRenameAttribute(fu.id, n).then(done),
     onSetType: (t, m) => api.adminSetAttributeType(fu.id, t, m).then(done),
     onSetRequired: (r) => api.adminSetFollowupSettings(fu.id, { required: r }).then(done),
@@ -976,7 +980,7 @@ function NewAttributeForm({ onSubmit, allowExisting, alwaysOpen, submitLabel = "
 // One question's full editor card: rename, required toggle, weight, and — for choice-type
 // questions — its answer options. Shared by item-specific and universal (base) questions, so
 // both get exactly the same editing power.
-function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
+function QuestionCard({ attr, onReload, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
   const [followupValueId, setFollowupValueId] = useState(null);
   const [editingValueId, setEditingValueId] = useState(null);
   const [detailValueId, setDetailValueId] = useState(null);
@@ -1053,6 +1057,8 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
   // drag answer tags to reorder them (saved on release)
   const { shown: shownValues, startDrag, dragId } = usePointerSort(attr.values, "values-" + attr.id, onReorderValues, () => !selectMode);
   const detailValue = attr.values.find((v) => v.id === detailValueId);
+  // when sorting א-ב only pinned answers can be dragged (their order among themselves)
+  const canDrag = (v) => !attr.sort_alpha || !!v.pin;
 
   async function saveValueText(v, text) {
     if (!text || text === v.value) return setEditingValueId(null);
@@ -1123,25 +1129,48 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
       )}
       {(isChoice || isCity) && (
         <div className="q-card-body">
+          {isChoice && !isYesNoList(attr.values) && onReload && (
+            <div className="sort-row">
+              <label className={"req-toggle" + (attr.sort_alpha ? " on" : "")}>
+                <input type="checkbox" checked={!!attr.sort_alpha} onChange={(e) => api.adminSetSorting(attr.id, { sort_alpha: e.target.checked }).then(onReload)} />
+                מיון התשובות לפי א-ב
+              </label>
+              {attr.sort_alpha && attr.allow_other !== false && (
+                <label className="sort-other">
+                  המקום של "אחר":
+                  <select value={attr.other_position || "end"} onChange={(e) => api.adminSetSorting(attr.id, { other_position: e.target.value }).then(onReload)}>
+                    <option value="end">בסוף</option>
+                    <option value="start">בהתחלה</option>
+                    <option value="sorted">לפי א-ב</option>
+                  </select>
+                </label>
+              )}
+              {attr.sort_alpha && <span className="muted" style={{ fontSize: 12 }}>📌 בתשובה: תמיד אחרונה / תמיד ראשונה / לפי המיון</span>}
+            </div>
+          )}
           <div className="chip-row">
             {shownValues.map((v) => (
               editingValueId === v.id ? (
                 <InlineEdit key={v.id} initial={v.value} onSave={(t) => saveValueText(v, t)} onCancel={() => setEditingValueId(null)} />
               ) : (
                 <span
-                  className={"tag" + (selectMode ? " tag-select" : " tag-drag") + (dragId === v.id ? " dragging" : "") + (marked.has(v.id) ? " marked" : "")}
+                  className={"tag" + (selectMode ? " tag-select" : canDrag(v) ? " tag-drag" : "") + (dragId === v.id ? " dragging" : "") + (marked.has(v.id) ? " marked" : "")}
                   key={v.id}
                   data-sort-group={"values-" + attr.id}
                   data-sort-id={v.id}
-                  onPointerDown={(e) => !selectMode && startDrag(e, v)}
+                  onPointerDown={(e) => !selectMode && canDrag(v) && startDrag(e, v)}
                   onClick={() => selectMode && toggleMark(v.id)}
                 >
                   {selectMode && <input type="checkbox" readOnly checked={marked.has(v.id)} style={{ width: "auto", margin: 0 }} />}
                   {v.value}
                   {v.detail_kind && <span className="detail-badge" title={"פותח שדה: " + (v.detail_prompt || "")}>+ תיאור</span>}
+                  {attr.sort_alpha && v.pin && <span className="detail-badge">{v.pin === "start" ? "תמיד ראשונה" : "תמיד אחרונה"}</span>}
                   {v.followups?.length > 0 && <span className="detail-badge" title={v.followups.map((x) => x.name).join(", ")}>↳ {v.followups.length}</span>}
                   {!selectMode && (
                     <>
+                      {attr.sort_alpha && onReload && (
+                        <button type="button" className="tag-x" title="מקום קבוע: לחיצה עוברת בין תמיד אחרונה / תמיד ראשונה / לפי המיון" onClick={() => api.adminSetValuePin(v.id, NEXT_PIN[v.pin || ""]).then(onReload)}>📌</button>
+                      )}
                       <button type="button" className="tag-x" title="שינוי הנוסח (התשובה נשארת אותה תשובה בהשוואות)" onClick={() => setEditingValueId(v.id)}>✎</button>
                       <button type="button" className="tag-x" title="שדה תיאור שנפתח למשתמש כשבוחרים בתשובה הזו" onClick={() => setDetailValueId(v.id)}>📝</button>
                       {onFollowupsChanged && (
@@ -1181,7 +1210,7 @@ function QuestionCard({ attr, onRename, onSetType, onSetWeight, onSetRequired, o
           )}
           {attr.values.length > 1 && (
             <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
-              ניתן לגרור תשובה כדי לשנות את הסדר (הימנית ביותר מוצגת ראשונה). ✎ משנה את הנוסח בלבד: דיווחים שכבר בחרו בתשובה יציגו את הנוסח החדש וימשיכו להיות מושווים אליה. 📝 מגדיר שדה תיאור שנפתח למשתמש כשבוחרים בתשובה ("+ תיאור" = מוגדר).
+              {attr.sort_alpha ? "התשובות ממוינות לפי א-ב; תשובות עם מקום קבוע אפשר לגרור כדי לקבוע את הסדר ביניהן." : "ניתן לגרור תשובה כדי לשנות את הסדר (הימנית ביותר מוצגת ראשונה)."} ✎ משנה את הנוסח בלבד: דיווחים שכבר בחרו בתשובה יציגו את הנוסח החדש וימשיכו להיות מושווים אליה. 📝 מגדיר שדה תיאור שנפתח למשתמש כשבוחרים בתשובה ("+ תיאור" = מוגדר).
             </p>
           )}
           <div className="chip-add-row">
@@ -1698,6 +1727,7 @@ export default function Admin() {
                   onRenameValue={(v, t) => renameValue(selectedUniversal.id, v, t, true)}
                   onCopyValues={(fromId) => copyValuesInto(selectedUniversal.id, fromId, true)}
                   onFollowupsChanged={loadUniversal}
+                  onReload={loadUniversal}
                   onDelete={() => deleteAttributeEntirely(selectedUniversal.id, true)}
                 />
               </div>
@@ -1794,6 +1824,7 @@ export default function Admin() {
                     onRenameValue={(v, t) => renameValue(a.id, v, t, false)}
                     onCopyValues={(fromId) => copyValuesInto(a.id, fromId, false)}
                     onFollowupsChanged={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
+                    onReload={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
                     onDelete={() => removeItemAttribute(a)}
                   />
                 ))}

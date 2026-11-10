@@ -285,3 +285,6 @@ textarea{resize:vertical;min-height:72px;line-height:1.5}
 .cal-grid .cal-day.today{background:#fef9c3;outline:none}
 .cal-grid .cal-day.sel{background:var(--pr);border-color:var(--pr);color:#fff}
 .condition-box{margin-bottom:12px;padding:10px 12px;border:1px dashed var(--pr-b);border-radius:var(--r);background:#f8fafc;font-size:13px}
+.sort-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.sort-other{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600}
+.sort-other select{width:auto;padding:4px 6px}

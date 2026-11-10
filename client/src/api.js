@@ -94,6 +94,8 @@ export const api = {
     req(`/admin/attributes/${attrId}/values/order`, { method: "PUT", body: JSON.stringify({ value_ids: valueIds }) }),
   adminDeleteValue: (valueId) => req(`/admin/attribute-values/${valueId}`, { method: "DELETE" }),
   adminCreateAttribute: (payload) => req("/admin/attributes", { method: "POST", body: JSON.stringify(payload) }),
+  adminSetSorting: (attrId, patch) => req(`/admin/attributes/${attrId}/sorting`, { method: "PUT", body: JSON.stringify(patch) }),
+  adminSetValuePin: (valueId, pin) => req(`/admin/attribute-values/${valueId}/pin`, { method: "PUT", body: JSON.stringify({ pin }) }),
   adminRenameAttribute: (attrId, name) =>
     req(`/admin/attributes/${attrId}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
   adminRemoveItemAttribute: (itemId, attrId) => req(`/admin/items/${itemId}/attributes/${attrId}`, { method: "DELETE" }),

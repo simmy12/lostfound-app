@@ -56,7 +56,9 @@ CREATE TABLE attributes (
   input_type TEXT NOT NULL DEFAULT 'single' CHECK (input_type IN ('single','multi','text','number','boolean')),
   scope      TEXT NOT NULL DEFAULT 'item' CHECK (scope IN ('item','universal')),
   max_select INTEGER NOT NULL DEFAULT 2, -- how many answers a 'multi' question allows
-  is_city    BOOLEAN NOT NULL DEFAULT false, -- the city question, whatever its wording (city list, up to 3 cities, rep's city search)
+  is_city    BOOLEAN NOT NULL DEFAULT false,
+  sort_alpha BOOLEAN NOT NULL DEFAULT false, -- answers in א-ב order (pinned answers aside)
+  other_position TEXT NOT NULL DEFAULT 'end' CHECK (other_position IN ('end','start','sorted')), -- the automatic "אחר" when sorting -- the city question, whatever its wording (city list, up to 3 cities, rep's city search)
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -68,6 +70,7 @@ CREATE TABLE attribute_values (
   hidden       BOOLEAN NOT NULL DEFAULT false, -- used by past reports, so hidden instead of deleted
   detail_kind  TEXT,  -- picking this answer opens a follow-up: 'text' or 'letters_or_text'
   detail_prompt TEXT, -- the follow-up's question, e.g. "מה השם?"
+  pin          TEXT CHECK (pin IN ('start','end')), -- kept at the start/end when the question sorts א-ב
   UNIQUE (attribute_id, value)
 );
 
