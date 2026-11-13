@@ -3,6 +3,7 @@ const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
 const { attachValues } = require("../lib/questions");
 const { writeBackup } = require("../lib/backup");
+const { allowedTargets, prune, cleanConditions } = require("../lib/conditions");
 const crypto = require("crypto");
 
 const router = express.Router();
@@ -36,6 +37,22 @@ router.put("/admin/universal-attributes/:attributeId", asyncHandler(async (req, 
     [weight, required, allow_other, req.params.attributeId, hasCondition, hasCondition ? req.body.show_if_value_id || null : null]
   );
   res.json({ ok: true });
+}));
+
+// "show this question only if…" — the whole list of conditions at once (null / no rules = always)
+router.put("/admin/universal-attributes/:attributeId/conditions", asyncHandler(async (req, res) => {
+  const id = Number(req.params.attributeId);
+  const conditions = prune(req.body.conditions, await allowedTargets(pool, null), id);
+  await pool.query(`UPDATE universal_attributes SET conditions = $1 WHERE attribute_id = $2`, [conditions, id]);
+  res.json({ conditions });
+}));
+
+router.put("/admin/item-attributes/:itemId/:attributeId/conditions", asyncHandler(async (req, res) => {
+  const itemId = Number(req.params.itemId);
+  const id = Number(req.params.attributeId);
+  const conditions = prune(req.body.conditions, await allowedTargets(pool, itemId), id);
+  await pool.query(`UPDATE item_attributes SET conditions = $1 WHERE item_id = $2 AND attribute_id = $3`, [conditions, itemId, id]);
+  res.json({ conditions });
 }));
 
 // rename a question's wording — shared by every item/universal report that asks it
@@ -131,7 +148,7 @@ async function copyAttribute(db, sourceId, parentValueId = null) {
 // taken from fromItemId's link — or from any item asking it when fromItemId isn't given
 async function copyQuestionToItem(db, sourceId, itemId, fromItemId) {
   const copyId = await copyAttribute(db, sourceId);
-  if (!copyId) return;
+  if (!copyId) return null;
   const link = await db.query(
     `SELECT required, allow_other, weight FROM item_attributes WHERE attribute_id = $1 ORDER BY (item_id = $2) DESC LIMIT 1`,
     [sourceId, fromItemId || 0]
@@ -143,6 +160,34 @@ async function copyQuestionToItem(db, sourceId, itemId, fromItemId) {
       `UPDATE item_attributes SET required = $1, allow_other = $2, weight = $3 WHERE item_id = $4 AND attribute_id = $5`,
       [required, allow_other, weight, itemId, copyId]
     );
+  }
+  return copyId;
+}
+
+// after copying questions from one item to another: their conditions come along, pointed at the
+// copies (answers matched by wording). Rules about questions that weren't copied are dropped.
+async function copyConditions(db, fromItemId, toItemId, pairs) {
+  const newId = new Map(pairs);
+  const valueMap = async (oldAttr, newAttr) => {
+    const r = await db.query(
+      `SELECT o.id AS old_id, n.id AS new_id FROM attribute_values o JOIN attribute_values n ON n.value = o.value
+       WHERE o.attribute_id = $1 AND n.attribute_id = $2`,
+      [oldAttr, newAttr]
+    );
+    return new Map(r.rows.map((x) => [x.old_id, x.new_id]));
+  };
+  const targets = await allowedTargets(db, toItemId);
+  for (const [oldAttr, copyAttr] of pairs) {
+    const c = (await db.query(`SELECT conditions FROM item_attributes WHERE item_id = $1 AND attribute_id = $2`, [fromItemId, oldAttr])).rows[0]?.conditions;
+    if (!c?.rules?.length) continue;
+    const rules = [];
+    for (const r of c.rules) {
+      if (!newId.has(r.attribute_id)) continue;
+      const vm = await valueMap(r.attribute_id, newId.get(r.attribute_id));
+      rules.push({ ...r, attribute_id: newId.get(r.attribute_id), value_ids: r.value_ids.map((v) => vm.get(v)).filter(Boolean) });
+    }
+    const next = prune({ mode: c.mode, rules }, targets, copyAttr);
+    await db.query(`UPDATE item_attributes SET conditions = $1 WHERE item_id = $2 AND attribute_id = $3`, [next, toItemId, copyAttr]);
   }
 }
 
@@ -199,7 +244,9 @@ router.post("/admin/items/:id/copy-questions", asyncHandler(async (req, res) => 
   );
   const ids = src.rows.map((r) => r.attribute_id).filter((id) => !attribute_ids || attribute_ids.includes(id));
   await inTransaction(async (db) => {
-    for (const id of ids) await copyQuestionToItem(db, id, req.params.id, from_item_id);
+    const pairs = [];
+    for (const id of ids) pairs.push([id, await copyQuestionToItem(db, id, req.params.id, from_item_id)]);
+    await copyConditions(db, Number(from_item_id), Number(req.params.id), pairs.filter((p) => p[1]));
   });
   res.json({ ok: true, count: ids.length });
 }));
@@ -257,6 +304,7 @@ router.delete("/admin/items/:itemId/attributes/:attributeId", asyncHandler(async
        AND NOT EXISTS (SELECT 1 FROM report_attribute_values WHERE attribute_id = a.id)`,
     [attributeId]
   );
+  await cleanConditions(pool);
   res.json({ ok: true });
 }));
 
@@ -264,6 +312,7 @@ router.delete("/admin/items/:itemId/attributes/:attributeId", asyncHandler(async
 // Destructive; the client confirms with the admin before calling this.
 router.delete("/admin/attributes/:id", asyncHandler(async (req, res) => {
   await pool.query(`DELETE FROM attributes WHERE id = $1`, [req.params.id]);
+  await cleanConditions(pool);
   res.json({ ok: true });
 }));
 
@@ -526,6 +575,7 @@ router.post("/admin/attribute-values/delete", asyncHandler(async (req, res) => {
        AND NOT EXISTS (SELECT 1 FROM report_attribute_values r WHERE r.value_id = v.id)`,
     [ids]
   );
+  await cleanConditions(pool);
   res.json({ ok: true });
 }));
 
@@ -535,9 +585,11 @@ router.delete("/admin/attribute-values/:id", asyncHandler(async (req, res) => {
   const used = await pool.query(`SELECT 1 FROM report_attribute_values WHERE value_id = $1 LIMIT 1`, [req.params.id]);
   if (used.rows.length) {
     await pool.query(`UPDATE attribute_values SET hidden = true WHERE id = $1`, [req.params.id]);
+    await cleanConditions(pool);
     return res.json({ ok: true, hidden: true });
   }
   await pool.query(`DELETE FROM attribute_values WHERE id = $1`, [req.params.id]);
+  await cleanConditions(pool);
   res.json({ ok: true });
 }));
 
@@ -556,7 +608,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
 // one item's questions for the admin editor — like the public endpoint, plus allow_other
 router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [req.params.itemId]
@@ -566,7 +618,7 @@ router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
 
 router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.show_if_value_id
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.conditions
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

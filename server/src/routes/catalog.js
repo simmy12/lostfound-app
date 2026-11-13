@@ -78,7 +78,7 @@ router.get("/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const itemId = parseId(req, res, "itemId");
   if (itemId == null) return;
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [itemId]
@@ -101,7 +101,7 @@ router.get("/ui-texts", asyncHandler(async (req, res) => {
 // universal attributes shown on every report (location/date step)
 router.get("/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.show_if_value_id
+    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.conditions
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

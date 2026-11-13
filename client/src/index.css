@@ -288,3 +288,9 @@ textarea{resize:vertical;min-height:72px;line-height:1.5}
 .sort-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .sort-other{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600}
 .sort-other select{width:auto;padding:4px 6px}
+.condition-box.compact{margin:10px 14px 0;padding:8px 10px;font-size:13px}
+.cond-mode{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;font-weight:600}
+.cond-mode label{display:flex;align-items:center;gap:4px;margin:0;font-weight:500}
+.cond-mode input{width:auto;margin:0}
+.cond-rule{border:1px dashed var(--border2);border-radius:var(--r);padding:8px 10px;margin-bottom:8px;background:var(--white)}
+.cond-values{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}

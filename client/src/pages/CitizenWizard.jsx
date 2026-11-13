@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { formatAnswerValue } from "../format";
 import { UiTexts, makeText, useText } from "../uiTexts";
+import { shownOf } from "../conditions";
 import { ISRAELI_CITIES } from "../cities";
 import { gematria, hebrewLabel, hebrewParts } from "../hebrewDate";
 
@@ -401,6 +402,14 @@ function activeFollowups(attrs, answers) {
   return attrs.flatMap((a) => (a.values || []).filter((v) => picked.has(v.id)).flatMap((v) => v.followups || []));
 }
 
+// the answers to send for one set of item questions: only questions showing (their conditions
+// hold) and the follow-ups of picked answers
+function answersFor(attrs, answers) {
+  const shown = shownOf(attrs, answers);
+  const ids = new Set([...shown, ...activeFollowups(shown, answers)].map((a) => a.id));
+  return flattenAnswers(Object.fromEntries(Object.entries(answers).filter(([k]) => ids.has(Number(k)))));
+}
+
 function pickedValueIds(answers) {
   const ids = new Set();
   for (const a of Object.values(answers)) {
@@ -792,9 +801,9 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
         ? {
             item_id: item.id,
             item_name: item.name,
-            item_answers: flattenAnswers(answers),
+            item_answers: answersFor(itemAttrs, answers),
             contents: nestedContents.filter((c) => c.value).map((c) => c.value),
-            incomplete: Object.values(answers).some(isOtherIncomplete) || detailsMissing(itemAttrs, answers) || nestedContents.some((c) => c.value?.incomplete),
+            incomplete: Object.values(answers).some(isOtherIncomplete) || detailsMissing(shownOf(itemAttrs, answers), answers) || nestedContents.some((c) => c.value?.incomplete),
           }
         : null
     );
@@ -818,7 +827,7 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
         {item && containerMode && (
           <p className="attrs-intro">התכונות הבאות מתארות את ה{item.name}:</p>
         )}
-        {item && itemAttrs.map((attr, i) => (
+        {item && shownOf(itemAttrs, answers).map((attr, i) => (
           <div className="q-block" key={attr.id}>
             <div className="q-label"><span className="q-num">{i + 1}</span>{attrLabel(attr)}</div>
             <AttributeField
@@ -966,9 +975,11 @@ export default function CitizenWizard({ repMode = false }) {
   // blocks "המשך": an "אחר" picked but not typed in, or an admin-marked-required question left unanswered
   const multiUnit = !!itemMeta?.multi_unit && !!itemMeta.units_prompt && unitCount > 1;
   const extraUnits = multiUnit ? Array.from({ length: unitCount - 1 }, (_, i) => unitAnswers[i] || {}) : [];
+  // the item questions showing for one unit's answers ("show only if…" conditions)
+  const shownItems = (ans) => shownOf(itemAttrs, ans);
   const unitIncomplete = (ans) =>
-    detailsMissing([...itemAttrs, ...activeFollowups(itemAttrs, ans)], ans) ||
-    [...itemAttrs, ...activeFollowups(itemAttrs, ans)].some((a) => isOtherIncomplete(ans[a.id]) || (a.required && !isAnswered(a, ans[a.id])));
+    detailsMissing([...shownItems(ans), ...activeFollowups(shownItems(ans), ans)], ans) ||
+    [...shownItems(ans), ...activeFollowups(shownItems(ans), ans)].some((a) => isOtherIncomplete(ans[a.id]) || (a.required && !isAnswered(a, ans[a.id])));
   // answered "yes" to "was it inside something?" / "items nearby?" but left a picker empty
   const linkedMissing = containerItems.some((c) => !c.value) || nearbyItems.some((n) => !n.value);
   const setUnitAnswer = (u) => (u === 0 ? setAnswer : (a) => setUnitAnswers((prev) => {
@@ -984,9 +995,8 @@ export default function CitizenWizard({ repMode = false }) {
     contents.some((c) => c.value?.incomplete) ||
     containerItems.some((c) => c.value?.incomplete) ||
     nearbyItems.some((n) => n.value?.incomplete);
-  // a base question with a condition is asked only while that answer (of another question) is picked
-  const picked = pickedValueIds(answers);
-  const shownUniversal = universalAttrs.filter((a) => !a.show_if_value_id || picked.has(a.show_if_value_id));
+  // a base question with conditions is asked only while they hold (see conditions.js)
+  const shownUniversal = shownOf(universalAttrs, answers);
   const step2Incomplete = detailsMissing([...shownUniversal, ...activeFollowups(shownUniversal, answers)], answers) || [...shownUniversal, ...activeFollowups(shownUniversal, answers)].some(
     (a) => isOtherIncomplete(answers[a.id]) || (a.required && !isAnswered(a, answers[a.id]))
   );
@@ -1005,7 +1015,7 @@ export default function CitizenWizard({ repMode = false }) {
 
   async function submit() {
     // a question's follow-ups are saved with it (flattenAnswers drops those whose answer isn't picked)
-    const itemAttrIds = new Set([...itemAttrs, ...activeFollowups(itemAttrs, answers)].map((a) => a.id));
+    const itemAttrIds = new Set([...shownItems(answers), ...activeFollowups(shownItems(answers), answers)].map((a) => a.id));
     const universalAttrIds = new Set([...shownUniversal, ...activeFollowups(shownUniversal, answers)].map((a) => a.id));
     const pick = (ids) => Object.fromEntries(Object.entries(answers).filter(([k]) => ids.has(Number(k))));
 
@@ -1016,7 +1026,7 @@ export default function CitizenWizard({ repMode = false }) {
       other_item_text: itemMeta?.is_other_placeholder ? otherItemText.trim() : null,
       ...contact,
       item_answers: flattenAnswers(pick(itemAttrIds)),
-      units: extraUnits.map(flattenAnswers),
+      units: extraUnits.map((ans) => answersFor(itemAttrs, ans)),
       universal_answers: flattenAnswers(pick(universalAttrIds)),
       contents: contents.filter((c) => c.value).map((c) => c.value),
       container: containerItems[0]?.value || null,
@@ -1134,7 +1144,7 @@ export default function CitizenWizard({ repMode = false }) {
             {[answers, ...extraUnits].map((unitAns, u) => (
               <div key={u} className={multiUnit ? "unit-block" : undefined}>
                 {multiUnit && <div className="unit-title">{itemName} {u + 1}</div>}
-                {itemAttrs.map((attr, i) => (
+                {shownItems(unitAns).map((attr, i) => (
                   <QuestionBlock key={attr.id} attr={attr} answered={isAnswered(attr, unitAns[attr.id])}>
                     <div className="q-label"><span className="q-num">{i + 1}</span>{attrLabel(attr)}{attr.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
                     <AttributeField
@@ -1227,7 +1237,7 @@ export default function CitizenWizard({ repMode = false }) {
               <div className="sum-row"><span className="sum-k">סוג</span><span>{type === "lost" ? "אבדה" : "מציאה"}</span></div>
               {itemMeta?.multi_unit && unitExtra && <div className="sum-row"><span className="sum-k">כמות</span><span>{unitExtra}</span></div>}
               {multiUnit && <div className="sum-row"><span className="sum-k">כמות</span><span>{unitCount} (כל אחת תדווח בנפרד)</span></div>}
-              {itemAttrs.map((attr) => answers[attr.id] && (
+              {shownItems(answers).map((attr) => answers[attr.id] && (
                 <div className="sum-row" key={attr.id}>
                   <span className="sum-k">{attr.name}</span>
                   <span>
@@ -1242,7 +1252,7 @@ export default function CitizenWizard({ repMode = false }) {
                   </span>
                 </div>
               ))}
-              {[...activeFollowups(itemAttrs, answers), ...activeFollowups(shownUniversal, answers)].map((fu) => answers[fu.id] && (
+              {[...activeFollowups(shownItems(answers), answers), ...activeFollowups(shownUniversal, answers)].map((fu) => answers[fu.id] && (
                 <div className="sum-row" key={fu.id}>
                   <span className="sum-k">↳ {fu.name}</span>
                   <span>

@@ -83,6 +83,7 @@ CREATE TABLE item_attributes (
   weight        INTEGER NOT NULL DEFAULT 10,
   required      BOOLEAN NOT NULL DEFAULT false, -- admin-togglable; nothing is required by default
   allow_other   BOOLEAN NOT NULL DEFAULT true,  -- offer the automatic "אחר" option
+  conditions    JSONB, -- show only if… (other questions of this item) — see src/lib/conditions.js
   PRIMARY KEY (item_id, attribute_id)
 );
 
@@ -92,7 +93,9 @@ CREATE TABLE universal_attributes (
   display_order INTEGER NOT NULL DEFAULT 0,
   weight        INTEGER NOT NULL DEFAULT 10,
   required      BOOLEAN NOT NULL DEFAULT false,
-  allow_other   BOOLEAN NOT NULL DEFAULT true
+  allow_other   BOOLEAN NOT NULL DEFAULT true,
+  show_if_value_id INTEGER, -- old single condition, replaced by conditions
+  conditions    JSONB -- show only if… (other base questions) — see src/lib/conditions.js
 );
 
 -- ===== Reports =====

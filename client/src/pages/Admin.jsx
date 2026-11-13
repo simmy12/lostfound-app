@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { UI_TEXTS } from "../uiTexts";
+import { describeConditions } from "../conditions";
 
 // 📌 cycles an answer's fixed place in a sorted list: none -> last -> first -> none
 const NEXT_PIN = { "": "end", end: "start", start: null };
@@ -812,31 +813,86 @@ function UnitsExtrasEditor({ list, onSave }) {
 
 // an answer's description field: when ticked, picking this answer opens a field whose label the
 // admin writes (e.g. "נא לתאר את התליון"). Optionally letter boxes (up to 5) or a name instead.
-// "show this base question only if…": pick another base question and one of its answers
-function ConditionPicker({ attr, universal, onSave }) {
-  const others = universal.filter((a) => a.id !== attr.id && (a.input_type === "single" || a.input_type === "multi") && a.values?.length);
-  const current = others.find((a) => a.values.some((v) => v.id === attr.show_if_value_id));
-  const [qId, setQId] = useState(current?.id || "");
-  const q = others.find((a) => a.id === Number(qId));
+// "show this question only if…": a list of conditions, each "in question X one of these answers
+// was picked" (or none of them was), combined with "all" or "any". candidates: the questions a
+// condition may point at (other base questions, or the same item's other questions). compact: the
+// item cards show just a summary line until opened.
+const emptyConditions = { mode: "all", rules: [] };
+const cleanDraft = (d) => (d.rules.length ? d : null);
+
+function ConditionsEditor({ attr, candidates, onSave, compact }) {
+  const qs = candidates.filter((a) => a.id !== attr.id && (a.input_type === "single" || a.input_type === "multi") && a.values?.length);
+  const saved = attr.conditions || null;
+  const [draft, setDraft] = useState(saved || emptyConditions);
+  const [open, setOpen] = useState(!compact);
+  const [status, setStatus] = useState(null);
+  const savedKey = JSON.stringify(saved);
+  useEffect(() => setDraft(saved || emptyConditions), [savedKey]);
+  const dirty = JSON.stringify(cleanDraft(draft)) !== savedKey;
+  const incomplete = draft.rules.some((r) => !r.value_ids.length);
+  const setRule = (i, patch) => setDraft((d) => ({ ...d, rules: d.rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+
+  async function save() {
+    try {
+      await onSave(cleanDraft(draft));
+      setStatus("✓ נשמר");
+      setTimeout(() => setStatus(null), 2000);
+    } catch {
+      setStatus("השמירה נכשלה");
+    }
+  }
+
   return (
-    <div className="condition-box">
-      <label className="detail-check">
-        <input type="checkbox" checked={!!attr.show_if_value_id || !!qId} onChange={(e) => { if (!e.target.checked) { setQId(""); onSave(null); } else setQId(others[0]?.id || ""); }} disabled={!others.length} />
-        להציג את השאלה רק אם בשאלה אחרת נבחרה תשובה מסוימת
-      </label>
-      {!others.length && <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>(צריך קודם שאלת בסיס אחרת עם רשימת תשובות)</p>}
-      {(!!attr.show_if_value_id || !!qId) && others.length > 0 && (
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
-          <span>אם בשאלה</span>
-          <select value={qId} onChange={(e) => setQId(e.target.value)} style={{ width: "auto" }}>
-            {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-          <span>נבחרה התשובה</span>
-          <select value={q?.values.some((v) => v.id === attr.show_if_value_id) ? attr.show_if_value_id : ""} onChange={(e) => onSave(Number(e.target.value) || null)} style={{ width: "auto" }}>
-            <option value="">— בחר/י תשובה —</option>
-            {q?.values.map((v) => <option key={v.id} value={v.id}>{v.value}</option>)}
-          </select>
-          {attr.show_if_value_id && <span style={{ color: "#15803d", fontWeight: 600, fontSize: 13 }}>✓ נשמר</span>}
+    <div className={"condition-box" + (compact ? " compact" : "")}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <b>הצגה בתנאי:</b>
+        <span className={saved ? undefined : "muted"}>{saved ? "תוצג רק אם " + describeConditions(saved, candidates) : "השאלה מוצגת תמיד"}</span>
+        {compact && <button className="btn btn-sm" onClick={() => setOpen(!open)}>{open ? "סגור" : saved ? "עריכת התנאים" : "+ הוספת תנאי"}</button>}
+        {status && <span className="muted">{status}</span>}
+      </div>
+      {open && (
+        <div style={{ marginTop: 8 }}>
+          {!qs.length && <p className="muted" style={{ margin: 0, fontSize: 12 }}>(צריך קודם עוד שאלה עם רשימת תשובות{compact ? " בפריט הזה" : " מבין שאלות הבסיס"})</p>}
+          {draft.rules.length > 1 && (
+            <div className="cond-mode">
+              להציג אם מתקיימים:
+              <label><input type="radio" checked={draft.mode !== "any"} onChange={() => setDraft({ ...draft, mode: "all" })} /> כל התנאים</label>
+              <label><input type="radio" checked={draft.mode === "any"} onChange={() => setDraft({ ...draft, mode: "any" })} /> לפחות אחד מהתנאים</label>
+            </div>
+          )}
+          {draft.rules.map((r, i) => {
+            const q = qs.find((x) => x.id === r.attribute_id);
+            return (
+              <div className="cond-rule" key={i}>
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>{i === 0 ? "אם" : draft.mode === "any" ? "או אם" : "וגם אם"} בשאלה</span>
+                  <select value={r.attribute_id} onChange={(e) => setRule(i, { attribute_id: Number(e.target.value), value_ids: [] })} style={{ width: "auto" }}>
+                    {!q && <option value={r.attribute_id}>שאלה שנמחקה</option>}
+                    {qs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                  <select value={r.negate ? "1" : ""} onChange={(e) => setRule(i, { negate: !!e.target.value })} style={{ width: "auto" }}>
+                    <option value="">נבחרה אחת מהתשובות</option>
+                    <option value="1">לא נבחרה אף אחת מהתשובות</option>
+                  </select>
+                  <button className="btn btn-sm btn-soft" onClick={() => setDraft({ ...draft, rules: draft.rules.filter((_, j) => j !== i) })}>✕ הסר תנאי</button>
+                </div>
+                <div className="cond-values">
+                  {(q?.values || []).map((v) => (
+                    <label key={v.id} className={"req-toggle" + (r.value_ids.includes(v.id) ? " on" : "")}>
+                      <input type="checkbox" checked={r.value_ids.includes(v.id)} onChange={(e) => setRule(i, { value_ids: e.target.checked ? [...r.value_ids, v.id] : r.value_ids.filter((x) => x !== v.id) })} />
+                      {v.value}
+                    </label>
+                  ))}
+                </div>
+                {!r.value_ids.length && <p className="err-text" style={{ margin: "4px 0 0", fontSize: 12 }}>יש לסמן לפחות תשובה אחת</p>}
+              </div>
+            );
+          })}
+          <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 8, flexWrap: "wrap" }}>
+            <button className="btn btn-sm" disabled={!qs.length} onClick={() => setDraft({ ...draft, rules: [...draft.rules, { attribute_id: qs[0].id, value_ids: [], negate: false }] })}>+ הוסף תנאי</button>
+            {dirty && <button className="btn btn-sm btn-pr" onClick={save} disabled={incomplete}>שמור תנאים</button>}
+            {dirty && <button className="btn btn-sm" onClick={() => setDraft(saved || emptyConditions)}>ביטול</button>}
+          </div>
         </div>
       )}
     </div>
@@ -1016,7 +1072,7 @@ function NewAttributeForm({ onSubmit, allowExisting, alwaysOpen, submitLabel = "
 // One question's full editor card: rename, required toggle, weight, and — for choice-type
 // questions — its answer options. Shared by item-specific and universal (base) questions, so
 // both get exactly the same editing power.
-function QuestionCard({ attr, onReload, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
+function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
   const [followupValueId, setFollowupValueId] = useState(null);
   const [editingValueId, setEditingValueId] = useState(null);
   const [detailValueId, setDetailValueId] = useState(null);
@@ -1158,6 +1214,7 @@ function QuestionCard({ attr, onReload, onRename, onSetType, onSetWeight, onSetR
           <button className="btn btn-sm btn-soft" onClick={onDelete}>מחק שאלה</button>
         </div>
       </div>
+      {topExtra}
       {isCity && (
         <p className="muted" style={{ margin: "10px 14px 0", fontSize: 13 }}>
           המשתמש בוחר עד 3 ערים, עם השלמה אוטומטית מרשימת כל היישובים בישראל. כאן אפשר להוסיף ערים/מקומות נוספים לרשימה:
@@ -1700,7 +1757,7 @@ export default function Admin() {
                   <span className="muted" style={{ cursor: "grab" }}>⠿</span>
                   <span>{a.name}</span>
                   {!!a.required && <span className="badge badge-wa">חובה</span>}
-                  {!!a.show_if_value_id && <span className="badge badge-gray" title="מוצגת רק כשנבחרה תשובה מסוימת בשאלה אחרת">בתנאי</span>}
+                  {!!a.conditions && <span className="badge badge-gray" title={"תוצג רק אם " + describeConditions(a.conditions, universal)}>בתנאי</span>}
                 </div>
               ))}
             </div>
@@ -1739,13 +1796,13 @@ export default function Admin() {
             <div className="admin-panel">
               <div className="admin-panel-h">עריכת שאלת בסיס</div>
               <div className="admin-section">
-                <ConditionPicker
+                <ConditionsEditor
                   key={selectedUniversal.id}
                   attr={selectedUniversal}
-                  universal={universal}
-                  onSave={async (valueId) => {
-                    await api.adminSetUniversalCondition(selectedUniversal.id, valueId);
-                    setUniversal((prev) => prev.map((a) => (a.id === selectedUniversal.id ? { ...a, show_if_value_id: valueId } : a)));
+                  candidates={universal}
+                  onSave={async (conditions) => {
+                    const r = await api.adminSetUniversalConditions(selectedUniversal.id, conditions);
+                    setUniversal((prev) => prev.map((a) => (a.id === selectedUniversal.id ? { ...a, conditions: r.conditions } : a)));
                   }}
                 />
                 <QuestionCard
@@ -1865,6 +1922,17 @@ export default function Admin() {
                     onCopyValues={(fromId) => copyValuesInto(a.id, fromId, false)}
                     onFollowupsChanged={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
                     onReload={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
+                    topExtra={
+                      <ConditionsEditor
+                        compact
+                        attr={a}
+                        candidates={attrs}
+                        onSave={async (conditions) => {
+                          const r = await api.adminSetItemConditions(selectedItem.id, a.id, conditions);
+                          setAttrs((prev) => prev.map((x) => (x.id === a.id ? { ...x, conditions: r.conditions } : x)));
+                        }}
+                      />
+                    }
                     onDelete={() => removeItemAttribute(a)}
                   />
                 ))}
