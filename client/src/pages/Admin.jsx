@@ -774,6 +774,42 @@ function UnitsPromptField({ initial, onSave, label = 'השאלה שהמשתמש 
   );
 }
 
+// the "how many?" answers besides the numbers (e.g. "יותר מ-5", "לא ידוע"): add, reword, remove.
+// Every change saves the whole list.
+function UnitsExtrasEditor({ list, onSave }) {
+  const [newText, setNewText] = useState("");
+  const [editing, setEditing] = useState(null);
+  async function add() {
+    const t = newText.trim();
+    if (!t || list.includes(t)) return setNewText("");
+    await onSave([...list, t]);
+    setNewText("");
+  }
+  return (
+    <div style={{ marginTop: 10 }}>
+      <label>תשובות נוספות מלבד המספרים (למשל: "יותר מ-5", "לא ידוע"). מי שבוחר בהן ממלא תיאור אחד.</label>
+      <div className="chip-row">
+        {list.map((t) =>
+          editing === t ? (
+            <InlineEdit key={t} initial={t} onCancel={() => setEditing(null)} onSave={async (v) => { if (v && v !== t && !list.includes(v)) await onSave(list.map((x) => (x === t ? v : x))); setEditing(null); }} />
+          ) : (
+            <span className="tag" key={t}>
+              {t}
+              <button type="button" className="tag-x" title="שינוי הנוסח" onClick={() => setEditing(t)}>✎</button>
+              <button type="button" className="tag-x" title="הסר" onClick={() => onSave(list.filter((x) => x !== t))}>✕</button>
+            </span>
+          )
+        )}
+        {!list.length && <span className="muted">אין תשובות נוספות</span>}
+      </div>
+      <div className="chip-add-row">
+        <input type="text" placeholder="תשובה חדשה..." value={newText} onChange={(e) => setNewText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
+        <button className="btn btn-sm btn-pr" onClick={add} disabled={!newText.trim()}>+ הוסף</button>
+      </div>
+    </div>
+  );
+}
+
 // an answer's description field: when ticked, picking this answer opens a field whose label the
 // admin writes (e.g. "נא לתאר את התליון"). Optionally letter boxes (up to 5) or a name instead.
 // "show this base question only if…": pick another base question and one of its answers
@@ -1475,8 +1511,8 @@ export default function Admin() {
     loadItems();
   }
 
-  async function setUnits(multi_unit, max_units, units_prompt, units_hint) {
-    const updated = await api.adminSetItemFlags(selectedItem.id, { multi_unit, max_units, units_prompt, units_hint });
+  async function setUnits(multi_unit, max_units, units_prompt, units_hint, units_extras) {
+    const updated = await api.adminSetItemFlags(selectedItem.id, { multi_unit, max_units, units_prompt, units_hint, units_extras });
     setSelectedItem((prev) => ({ ...prev, ...updated }));
     setItems((prev) => prev.map((it) => (it.id === selectedItem.id ? { ...it, ...updated } : it)));
   }
@@ -1793,6 +1829,10 @@ export default function Admin() {
                           placeholder="כתבו את ההערה..."
                           initial={selectedItem.units_hint || ""}
                           onSave={(text) => setUnits(true, selectedItem.max_units || 5, undefined, text)}
+                        />
+                        <UnitsExtrasEditor
+                          list={selectedItem.units_extras || []}
+                          onSave={(list) => setUnits(true, selectedItem.max_units || 5, undefined, undefined, list)}
                         />
                       </div>
                     )}

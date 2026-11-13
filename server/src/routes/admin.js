@@ -545,7 +545,7 @@ router.delete("/admin/attribute-values/:id", asyncHandler(async (req, res) => {
 router.get("/admin/items", asyncHandler(async (req, res) => {
   const r = await pool.query(
     `SELECT i.id, i.name, i.sub_id, i.can_be_contained, i.can_have_nearby, i.can_contain_items, i.is_common_container,
-            i.is_hidden, i.multi_unit, i.max_units, i.units_prompt, i.units_hint,
+            i.is_hidden, i.multi_unit, i.max_units, i.units_prompt, i.units_hint, i.units_extras,
             cs.name AS sub_name, cm.id AS main_id, cm.name AS main_name
      FROM items i JOIN categories_sub cs ON cs.id = i.sub_id JOIN categories_main cm ON cm.id = cs.main_id
      ORDER BY (cm.name = 'אחר'), cm.name, (cs.name = 'אחר'), cs.name, (i.name = 'אחר'), i.name`
@@ -679,6 +679,10 @@ router.put("/admin/items/:id/flags", asyncHandler(async (req, res) => {
   const unitsPrompt = req.body.units_prompt === undefined ? undefined : (req.body.units_prompt || "").trim();
   // units_hint: the note under that question ("יש לתאר כל … בנפרד"); "" clears it
   const unitsHint = req.body.units_hint === undefined ? undefined : (req.body.units_hint || "").trim();
+  // units_extras: the "how many?" answers besides the numbers ("יותר מ-5", "לא ידוע"), in order
+  const unitsExtras = Array.isArray(req.body.units_extras)
+    ? [...new Set(req.body.units_extras.map((x) => String(x).trim()).filter(Boolean))].slice(0, 10)
+    : null;
   const maxUnits = req.body.max_units == null ? null : Math.max(2, Math.min(20, Number(req.body.max_units) || 2));
   const r = await pool.query(
     `UPDATE items SET
@@ -693,9 +697,10 @@ router.put("/admin/items/:id/flags", asyncHandler(async (req, res) => {
        multi_unit          = COALESCE($6, multi_unit),
        max_units           = COALESCE($7, max_units),
        units_prompt        = CASE WHEN $8::boolean THEN NULLIF($9, '') ELSE units_prompt END,
-       units_hint          = CASE WHEN $10::boolean THEN NULLIF($11, '') ELSE units_hint END
-     WHERE id = $5 RETURNING id, can_be_contained, can_have_nearby, can_contain_items, is_common_container, multi_unit, max_units, units_prompt, units_hint`,
-    [can_be_contained, can_have_nearby, can_contain_items, is_common_container, req.params.id, multi_unit, maxUnits, unitsPrompt !== undefined, unitsPrompt ?? null, unitsHint !== undefined, unitsHint ?? null]
+       units_hint          = CASE WHEN $10::boolean THEN NULLIF($11, '') ELSE units_hint END,
+       units_extras        = COALESCE($12::text[], units_extras)
+     WHERE id = $5 RETURNING id, can_be_contained, can_have_nearby, can_contain_items, is_common_container, multi_unit, max_units, units_prompt, units_hint, units_extras`,
+    [can_be_contained, can_have_nearby, can_contain_items, is_common_container, req.params.id, multi_unit, maxUnits, unitsPrompt !== undefined, unitsPrompt ?? null, unitsHint !== undefined, unitsHint ?? null, unitsExtras]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
   res.json(r.rows[0]);

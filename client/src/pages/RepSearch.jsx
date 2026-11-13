@@ -62,6 +62,12 @@ function ReportDetail({ r }) {
         <span className="item-tag">{r.status}</span>
       </div>
       <LinkBadges r={r} />
+      {r.units_label && (
+        <div className="sum-row">
+          <span className="sum-k">כמות</span>
+          <span>{r.units_label}</span>
+        </div>
+      )}
       {r.answers?.map((a, i) => (
         <div className="sum-row" key={i}>
           <span className="sum-k">{a.attribute_name}</span>

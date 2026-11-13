@@ -928,6 +928,7 @@ export default function CitizenWizard({ repMode = false }) {
   const [submitted, setSubmitted] = useState(null);
   const [showErrors, setShowErrors] = useState(false);
 
+  const [unitExtra, setUnitExtra] = useState(null); // a non-number "how many?" answer ("לא ידוע") — one description
   const [unitCount, setUnitCount] = useState(1); // multi-unit items: how many were lost/found together
   const [unitAnswers, setUnitAnswers] = useState([]); // answers maps for units 2..unitCount (unit 1 uses `answers`)
   const [contents, setContents] = useState([]); // "what was inside" — SubReportPicker entries
@@ -950,6 +951,7 @@ export default function CitizenWizard({ repMode = false }) {
     }
     setContents([]);
     setUnitCount(1);
+    setUnitExtra(null);
     setUnitAnswers([]);
     setContainerItems([]);
     setNearbyItems([]);
@@ -1021,6 +1023,7 @@ export default function CitizenWizard({ repMode = false }) {
       nearby: nearbyItems.filter((n) => n.value).map((n) => n.value),
       photos: photos.map(({ mime, data }) => ({ mime, data })),
       contact_values: contactExtra,
+      units_label: itemMeta?.multi_unit ? unitExtra : null,
     };
     const r = await api.createReport(payload);
     if (repMode) return navigate(`/rep?report=${r.id}&type=${type}`);
@@ -1114,8 +1117,13 @@ export default function CitizenWizard({ repMode = false }) {
                 <div className="q-label">{itemMeta.units_prompt}</div>
                 <div className="opts">
                   {Array.from({ length: itemMeta.max_units || 5 }, (_, i) => i + 1).map((n) => (
-                    <button key={n} type="button" className={"opt-btn" + (unitCount === n ? " sel" : "")} onClick={() => setUnitCount(n)}>
+                    <button key={n} type="button" className={"opt-btn" + (unitCount === n && !unitExtra ? " sel" : "")} onClick={() => { setUnitCount(n); setUnitExtra(null); }}>
                       {n}
+                    </button>
+                  ))}
+                  {(itemMeta.units_extras || []).map((label) => (
+                    <button key={label} type="button" className={"opt-btn" + (unitExtra === label ? " sel" : "")} onClick={() => { setUnitCount(1); setUnitExtra(unitExtra === label ? null : label); }}>
+                      {label}
                     </button>
                   ))}
                 </div>
@@ -1217,6 +1225,7 @@ export default function CitizenWizard({ repMode = false }) {
             <div className="card-h">סיכום הדיווח</div>
             <div className="card-b">
               <div className="sum-row"><span className="sum-k">סוג</span><span>{type === "lost" ? "אבדה" : "מציאה"}</span></div>
+              {itemMeta?.multi_unit && unitExtra && <div className="sum-row"><span className="sum-k">כמות</span><span>{unitExtra}</span></div>}
               {multiUnit && <div className="sum-row"><span className="sum-k">כמות</span><span>{unitCount} (כל אחת תדווח בנפרד)</span></div>}
               {itemAttrs.map((attr) => answers[attr.id] && (
                 <div className="sum-row" key={attr.id}>

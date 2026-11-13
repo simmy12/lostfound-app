@@ -54,6 +54,7 @@ router.post("/reports", asyncHandler(async (req, res) => {
     units = [],
     photos = [],
     contact_values = {},
+    units_label = null,
   } = req.body;
 
   if (!["lost", "found"].includes(type) || !item_id) {
@@ -90,6 +91,14 @@ router.post("/reports", asyncHandler(async (req, res) => {
     }
 
     const mainReportId = await insertReport(item_id, item_answers, other_item_text);
+    // a non-number "how many?" answer, kept only if it's one the admin offers for this item
+    if (units_label) {
+      await client.query(
+        `UPDATE reports SET units_label = $1 WHERE id = $2
+           AND EXISTS (SELECT 1 FROM items WHERE id = $3 AND multi_unit AND $1 = ANY(units_extras))`,
+        [String(units_label), mainReportId, item_id]
+      );
+    }
 
     for (const p of photos.slice(0, MAX_PHOTOS)) {
       if (!/^image\/(jpeg|png|webp)$/.test(p.mime || "") || !p.data) continue;

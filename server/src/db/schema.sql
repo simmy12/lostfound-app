@@ -36,7 +36,8 @@ CREATE TABLE items (
   is_hidden         BOOLEAN NOT NULL DEFAULT false, -- admin "deleted" it: gone from every list, kept on past reports
   multi_unit        BOOLEAN NOT NULL DEFAULT false, -- reporter says how many (e.g. rings) and describes each; one report per unit
   max_units         INTEGER NOT NULL DEFAULT 5,
-  units_prompt      TEXT,                           -- the "how many?" question wording, set by the admin per item (no default)
+  units_prompt      TEXT,
+  units_extras      TEXT[] NOT NULL DEFAULT '{}',   -- answers besides the numbers, e.g. "יותר מ-5", "לא ידוע" (one description)                           -- the "how many?" question wording, set by the admin per item (no default)
   is_other_placeholder BOOLEAN NOT NULL DEFAULT false -- the generic "אחר" item; picking it requires free text and queues the report for admin review
 );
 
@@ -103,6 +104,7 @@ CREATE TABLE reports (
   status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','matched','closed')),
   free_text      TEXT,  -- "תיאור נוסף"
   note           TEXT,  -- "הערה" — a second, separate free-text field
+  units_label    TEXT, -- multi-unit item: the non-number "how many?" answer picked (e.g. "לא ידוע")
   other_item_text TEXT, -- mandatory free text typed when item_id is the "אחר" placeholder — queues the report for admin review
   contact_name   TEXT,
   contact_phone  TEXT,
