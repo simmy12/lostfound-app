@@ -82,10 +82,15 @@ async function askNameWhereNeeded(db, attributeId) {
   );
 }
 
+// "city" isn't a stored type: it's a free-text question marked is_city (city list, autocomplete),
+// with max_select = how many cities may be given (1–3)
+const cityMax = (n) => Math.min(3, Math.max(1, Number(n) || 1));
+
 async function createAttribute(db, { name, input_type, scope, values, max_select = 2 }) {
+  const isCity = input_type === "city";
   const r = await db.query(
-    `INSERT INTO attributes (name, input_type, scope, max_select) VALUES ($1, $2, $3, $4) RETURNING id`,
-    [name, input_type, scope, max_select]
+    `INSERT INTO attributes (name, input_type, scope, max_select, is_city) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [name, isCity ? "text" : input_type, scope, isCity ? cityMax(max_select) : max_select, isCity]
   );
   const id = r.rows[0].id;
   const clean = values.filter((v) => !isOtherText(v));
@@ -335,7 +340,7 @@ router.post("/admin/attributes/:attributeId/values/copy", asyncHandler(async (re
   res.json({ ok: true, count: r.rowCount });
 }));
 
-const INPUT_TYPES = ["single", "multi", "text", "number", "date"];
+const INPUT_TYPES = ["single", "multi", "text", "number", "date", "city"];
 
 router.put("/admin/attributes/:id/type", asyncHandler(async (req, res) => {
   const { input_type, max_select } = req.body;
@@ -344,9 +349,10 @@ router.put("/admin/attributes/:id/type", asyncHandler(async (req, res) => {
   if (input_type === "multi" && !(Number.isInteger(max) && max >= 2)) {
     return res.status(400).json({ error: "max_select must be a whole number of at least 2" });
   }
+  const isCity = input_type === "city";
   const r = await pool.query(
-    `UPDATE attributes SET input_type = $1, max_select = COALESCE($2, max_select) WHERE id = $3 RETURNING id`,
-    [input_type, input_type === "multi" ? max : null, req.params.id]
+    `UPDATE attributes SET input_type = $1, max_select = COALESCE($2, max_select), is_city = $4 WHERE id = $3 RETURNING id`,
+    [isCity ? "text" : input_type, input_type === "multi" ? max : isCity ? cityMax(max_select) : null, req.params.id, isCity]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
   res.json({ ok: true });

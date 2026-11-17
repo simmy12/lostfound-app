@@ -6,7 +6,7 @@ import { describeConditions } from "../conditions";
 // 📌 cycles an answer's fixed place in a sorted list: none -> last -> first -> none
 const NEXT_PIN = { "": "end", end: "start", start: null };
 
-const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר", date: "תאריך" };
+const INPUT_TYPE_LABEL = { single: "בחירה אחת", multi: "בחירה מרובה", text: "טקסט חופשי", number: "מספר", date: "תאריך", city: "עיר (מתוך רשימת היישובים)" };
 const OTHER_VALUE_MSG = 'אין צורך להוסיף "אחר" כתשובה. כדי לאפשר למשתמש לבחור "אחר" ולפרט, סמנו את התיבה "אפשר אחר" בשאלה.';
 const startsWithOther = (v) => v.trim().startsWith("אחר");
 
@@ -15,7 +15,7 @@ const startsWithOther = (v) => v.trim().startsWith("אחר");
 function TypePicker({ type, max, onChange }) {
   return (
     <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-      <select value={type} onChange={(e) => onChange(e.target.value, max || 2)} style={{ width: "auto" }} title="סוג השאלה">
+      <select value={type} onChange={(e) => onChange(e.target.value, e.target.value === "city" ? 1 : Math.max(2, max || 2))} style={{ width: "auto" }} title="סוג השאלה">
         {Object.entries(INPUT_TYPE_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select>
       {type === "multi" && (
@@ -30,6 +30,15 @@ function TypePicker({ type, max, onChange }) {
             title="כמה תשובות אפשר לבחור לכל היותר"
           />
           תשובות
+        </label>
+      )}
+      {type === "city" && (
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 4, margin: 0, whiteSpace: "nowrap", fontSize: 13, width: "auto", flexShrink: 0 }}>
+          עד
+          <select value={Math.min(3, Math.max(1, max || 1))} onChange={(e) => onChange("city", Number(e.target.value))} style={{ width: "auto" }} title="כמה ערים אפשר לכתוב">
+            {[1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+          ערים
         </label>
       )}
     </div>
@@ -1191,7 +1200,7 @@ function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeig
           {nameStatus && nameStatus !== "saving" && nameStatus !== "saved" && (
             <span className="muted" style={{ color: "var(--da)" }}>השמירה נכשלה</span>
           )}
-          <TypePicker type={attr.input_type} max={attr.max_select} onChange={onSetType} />
+          <TypePicker type={attr.is_city ? "city" : attr.input_type} max={attr.max_select} onChange={onSetType} />
         </div>
         <div className="q-card-actions">
           <label className={"req-toggle" + (attr.required ? " on" : "")}>
@@ -1510,7 +1519,8 @@ export default function Admin() {
     } catch {
       return window.alert("שמירת הסוג נכשלה, נסו שוב.");
     }
-    const patch = (a) => (a.id === attrId ? { ...a, input_type, max_select } : a);
+    const city = input_type === "city";
+    const patch = (a) => (a.id === attrId ? { ...a, input_type: city ? "text" : input_type, is_city: city, max_select: city ? Math.min(3, Math.max(1, max_select || 1)) : max_select } : a);
     if (fromUniversal) setUniversal((prev) => prev.map(patch));
     else setAttrs((prev) => prev.map(patch));
   }

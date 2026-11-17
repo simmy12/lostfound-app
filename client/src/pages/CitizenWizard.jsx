@@ -7,7 +7,9 @@ import { shownOf } from "../conditions";
 import { ISRAELI_CITIES } from "../cities";
 import { gematria, hebrewLabel, hebrewParts } from "../hebrewDate";
 
-const STEPS = ["פריט", "פרטים", "מיקום ותאריך", "סיכום"];
+const STEPS = ["פריט", "פרטים", "מיקום ותאריך", "פרטי קשר"];
+// the report summary isn't shown in the form any more — it will be sent by email; kept for that
+const SHOW_SUMMARY = false;
 const MAX_LINKED = 4;
 // "what was inside it?" — once the reporter answers yes, at least MIN_CONTENTS items are required
 const MAX_CONTENTS = 5;
@@ -281,8 +283,9 @@ function DateField({ value, onChange }) {
 
 // Up to MAX_CITIES cities, each with autocomplete from the national list plus the admin's own
 // additions (the question's values). Saved as one answer row per city.
-const MAX_CITIES = 3;
+const MAX_CITIES = 3; // the most any city question allows; each sets its own (max_select)
 function CityField({ attr, value, onChange }) {
+  const max = Math.min(MAX_CITIES, Math.max(1, attr.max_select || 1));
   const cities = value?.cities?.length ? value.cities : [""];
   const set = (next) => onChange({ attribute_id: attr.id, cities: next, free_text: next.map((c) => c.trim()).filter(Boolean).join(", ") });
   return (
@@ -299,8 +302,8 @@ function CityField({ attr, value, onChange }) {
           {i > 0 && <button type="button" className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => set(cities.filter((_, j) => j !== i))}>✕</button>}
         </div>
       ))}
-      {cities.length < MAX_CITIES && (
-        <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} onClick={() => set([...cities, ""])}>+ עיר נוספת (עד {MAX_CITIES})</button>
+      {cities.length < max && (
+        <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} onClick={() => set([...cities, ""])}>+ עיר נוספת (עד {max})</button>
       )}
     </div>
   );
@@ -944,6 +947,11 @@ export default function CitizenWizard({ repMode = false }) {
   const [containerItems, setContainerItems] = useState([]); // "was it inside something" — max 1
   const [nearbyItems, setNearbyItems] = useState([]); // "items found nearby"
 
+  // places the admin added to any city question, offered in every city field next to the national list
+  const extraCities = [...universalAttrs, ...itemAttrs]
+    .flatMap((a) => [a, ...(a.values || []).flatMap((v) => v.followups || [])])
+    .filter((a) => a.is_city)
+    .flatMap((a) => (a.values || []).map((v) => v.value));
   const [uiTexts, setUiTexts] = useState({}); // fixed wording the admin changed
   const text = makeText(uiTexts);
   useEffect(() => { api.getUiTexts().then(setUiTexts).catch(() => {}); }, []); // falls back to the defaults
@@ -1065,7 +1073,7 @@ export default function CitizenWizard({ repMode = false }) {
         </div>
       )}
       <datalist id="cities-datalist">
-        {[...ISRAELI_CITIES, ...(universalAttrs.find((a) => a.is_city)?.values || []).map((v) => v.value).filter((v) => !ISRAELI_CITIES.includes(v))].map((c) => <option key={c} value={c} />)}
+        {[...new Set([...ISRAELI_CITIES, ...extraCities])].map((c) => <option key={c} value={c} />)}
       </datalist>
       <div className="progress-wrap">
         {STEPS.map((s, i) => (
@@ -1231,6 +1239,7 @@ export default function CitizenWizard({ repMode = false }) {
       </div>
 
       <div style={{ display: step === 3 ? undefined : "none" }}>
+          {SHOW_SUMMARY && (
           <div className="card">
             <div className="card-h">סיכום הדיווח</div>
             <div className="card-b">
@@ -1283,6 +1292,7 @@ export default function CitizenWizard({ repMode = false }) {
               )}
             </div>
           </div>
+          )}
 
           <div className="card">
             <div className="card-h">פרטי קשר</div>
