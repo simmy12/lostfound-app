@@ -364,10 +364,9 @@ function ItemContainersEditor({ item, items }) {
   return (
     <div style={{ marginBottom: 18, paddingBottom: 16, borderBottom: "1px solid var(--border)" }}>
       <label>רשימת "בתוך מה היה?" של {item.name}</label>
-      <p className="muted" style={{ margin: "0 0 8px", fontSize: 12 }}>
-        מה המשתמש יכול לבחור כשהוא עונה ש{item.name} היה בתוך משהו. גררו לשינוי הסדר (העליון מוצג ראשון).
-        {!item.can_be_contained && " שימו לב: השאלה \"האם היה בתוך משהו?\" כבוייה לפריט הזה (בשאלות מיוחדות)."}
-      </p>
+      {!item.can_be_contained && (
+        <p className="muted" style={{ margin: "0 0 8px", fontSize: 12 }}>שימו לב: השאלה "האם היה בתוך משהו?" כבוייה לפריט הזה (בשאלות מיוחדות).</p>
+      )}
       <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
         {shown.map((it, i) => (
           <div
@@ -382,7 +381,6 @@ function ItemContainersEditor({ item, items }) {
             <button type="button" className="btn btn-sm btn-soft" onClick={() => remove(it)}>הסר</button>
           </div>
         ))}
-        {!list.length && <p className="muted" style={{ margin: 0 }}>הרשימה ריקה. המשתמש יחפש בכל הפריטים.</p>}
       </div>
       <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
         <select value={addId} onChange={(e) => setAddId(e.target.value)}>
@@ -950,9 +948,37 @@ function DetailSettings({ v, onSave, onClose }) {
   );
 }
 
-// values textarea: one value per line (or comma-separated), blanks dropped
+// answers typed by the admin: separated by commas or new lines, blanks dropped. A value wrapped in
+// quotes ("..." / ״...״ / “...”) stays one value even if it has commas in it. A quote inside a word
+// (צה"ל) is just part of the word.
+const QUOTES = ['"', "״", "“", "”"];
 function parseValuesInput(text) {
-  return text.split(/[\n,]/).map((v) => v.trim()).filter(Boolean);
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && /[ \t]/.test(text[i])) i++;
+    let value = "";
+    if (QUOTES.includes(text[i])) {
+      // quoted: up to the last quote that is followed only by spaces and then a separator or the end
+      let j = i + 1, close = -1;
+      for (; j < text.length; j++) {
+        if (QUOTES.includes(text[j]) && /^[ \t]*(?:[,\n]|$)/.test(text.slice(j + 1))) { close = j; break; }
+      }
+      if (close > 0) {
+        value = text.slice(i + 1, close);
+        i = close + 1;
+        while (i < text.length && !/[,\n]/.test(text[i])) i++;
+      }
+    }
+    if (!value) {
+      const end = text.slice(i).search(/[,\n]/);
+      value = end < 0 ? text.slice(i) : text.slice(i, i + end);
+      i = end < 0 ? text.length : i + end;
+    }
+    i++; // past the separator
+    if (value.trim()) out.push(value.trim());
+  }
+  return out;
 }
 
 const isChoiceType = (t) => t === "single" || t === "multi";
@@ -1062,7 +1088,7 @@ function NewAttributeForm({ onSubmit, allowExisting, alwaysOpen, submitLabel = "
         </div>
         {(inputType === "single" || inputType === "multi") && (
           <div style={{ marginBottom: 10 }}>
-            <label>רשימת ערכים (אחד בכל שורה). את "אחר" לא צריך להוסיף, הוא נקבע בתיבה "אפשר אחר".</label>
+            <label>רשימת ערכים (אחד בכל שורה, או מופרדים בפסיק; ערך שיש בו פסיק — בתוך גרשיים "..."). את "אחר" לא צריך להוסיף, הוא נקבע בתיבה "אפשר אחר".</label>
             <textarea value={valuesText} onChange={(e) => setValuesText(e.target.value)} placeholder={"אדום\nכחול\nירוק"} />
           </div>
         )}
@@ -1128,7 +1154,7 @@ function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeig
 
   // "אגד, דן, קווים" adds three answers at once
   async function addValue() {
-    const parts = newValue.split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
+    const parts = parseValuesInput(newValue);
     if (!parts.length) return;
     if (parts.some(startsWithOther)) return window.alert(OTHER_VALUE_MSG);
     for (const p of parts) await onAddValue(p);
@@ -1318,7 +1344,7 @@ function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeig
           <div className="chip-add-row">
             <input
               type="text"
-              placeholder="ערך חדש... (כמה ערכים: מפרידים בפסיק)"
+              placeholder='ערך חדש... (כמה ערכים: מפרידים בפסיק; ערך שיש בו פסיק — בתוך גרשיים "...")'
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") addValue(); }}
