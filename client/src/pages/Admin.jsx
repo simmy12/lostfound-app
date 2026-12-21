@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { UI_TEXTS } from "../uiTexts";
 import { describeConditions } from "../conditions";
@@ -192,8 +192,8 @@ function ContactFieldsPanel({ onClose }) {
   return (
     <div className="admin-panel">
       <div className="admin-panel-h" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <span>📇 פרטי קשר בטופס הדיווח</span>
-        <button className="btn btn-sm" onClick={onClose}>סגור</button>
+        <span>פרטי קשר בטופס הדיווח</span>
+        {onClose && <button className="btn btn-sm" onClick={onClose}>סגור</button>}
       </div>
       <div className="admin-section">
         <p className="muted" style={{ marginTop: 0 }}>השדות שהמשתמש ממלא בסוף הדיווח. גררו לשינוי הסדר.</p>
@@ -252,8 +252,8 @@ function BackupButton() {
     }
   }
   return (
-    <button className="admin-add-btn" style={{ marginTop: 8 }} onClick={download} disabled={busy}>
-      {busy ? "מכין גיבוי..." : "💾 הורדת גיבוי מלא (קובץ SQL)"}
+    <button className="btn btn-soft" onClick={download} disabled={busy}>
+      {busy ? "מכין גיבוי..." : "הורדת גיבוי מלא (קובץ SQL)"}
     </button>
   );
 }
@@ -298,8 +298,8 @@ function UiTextsPanel({ onClose }) {
   return (
     <div className="admin-panel">
       <div className="admin-panel-h" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <span>✏️ טקסטים קבועים בטופס הדיווח</span>
-        <button className="btn btn-sm" onClick={onClose}>סגור</button>
+        <span>נוסחים קבועים בטופס הדיווח</span>
+        {onClose && <button className="btn btn-sm" onClick={onClose}>סגור</button>}
       </div>
       <div className="admin-section">
         <p className="muted" style={{ marginTop: 0 }}>
@@ -1107,7 +1107,8 @@ function NewAttributeForm({ onSubmit, allowExisting, alwaysOpen, submitLabel = "
 // One question's full editor card: rename, required toggle, weight, and — for choice-type
 // questions — its answer options. Shared by item-specific and universal (base) questions, so
 // both get exactly the same editing power.
-function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged }) {
+function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeight, onSetRequired, onSetAllowOther, onAddValue, onDeleteValue, onDeleteValues, onSetValueDetail, onRenameValue, onReorderValues, onCopyValues, onDelete, sortProps, dragHandle, dragging, onFollowupsChanged, collapsible = false }) {
+  const [open, setOpen] = useState(!collapsible); // collapsible: starts as a one-line row (demo layout)
   const [followupValueId, setFollowupValueId] = useState(null);
   const [editingValueId, setEditingValueId] = useState(null);
   const [detailValueId, setDetailValueId] = useState(null);
@@ -1198,8 +1199,31 @@ function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeig
     }
   }
 
+  if (!open) {
+    const typeLabel = INPUT_TYPE_LABEL[attr.is_city ? "city" : attr.input_type] || attr.input_type;
+    const n = attr.values?.length || 0;
+    return (
+      <div className={"q-row" + (dragging ? " dragging" : "")} {...sortProps}>
+        {dragHandle}
+        <button type="button" className="q-row-toggle" onClick={() => setOpen(true)}>
+          <span className="q-row-title">{attr.name}</span>
+          <span className="q-row-sum">{typeLabel}{isChoice ? ` · ${n} תשובות` : ""}</span>
+          {!!attr.required && <span className="badge badge-wa">חובה</span>}
+          {!!attr.conditions && <span className="badge badge-gray">בתנאי</span>}
+          <span className="adm-chev">‹</span>
+        </button>
+        <button type="button" className="q-row-del" title="מחיקת השאלה" aria-label="מחיקת השאלה" onClick={onDelete}>🗑</button>
+      </div>
+    );
+  }
+
   return (
     <div className={"q-card" + (dragging ? " dragging" : "")} {...sortProps}>
+      {collapsible && (
+        <button type="button" className="q-card-close" onClick={() => setOpen(false)}>
+          <span>{attr.name}</span><span className="adm-chev open">‹</span>
+        </button>
+      )}
       <div className="q-card-top">
         <div className="q-card-name-wrap">
           {dragHandle}
@@ -1373,6 +1397,125 @@ function QuestionCard({ attr, topExtra, onReload, onRename, onSetType, onSetWeig
 
 // Add one question (a copy of an existing one, or brand-new) to many items at once: tick items,
 // pick the question, submit. Every ticked item gets its own independent copy.
+// One numbered part of an item's page (demo layout): a header that opens and closes the body
+function Section({ num, title, summary, defaultOpen = false, children }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="adm-sec">
+      <button className="adm-sechead" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="adm-num">{num}</span>
+        <span className="adm-sectitle">{title}</span>
+        {!open && summary && <span className="adm-secsum">{summary}</span>}
+        <span className={"adm-chev" + (open ? " open" : "")}>‹</span>
+      </button>
+      {open && <div className="adm-secbody">{children}</div>}
+    </div>
+  );
+}
+
+// The real report form inside the admin screen (an iframe on the form's own page, so it is always
+// the same form the reporters get). It reloads itself a moment after anything in `changes` changes.
+function FormPreview({ path, step, changes = [], title }) {
+  const [tick, setTick] = useState(0);
+  const [height, setHeight] = useState(600);
+  const frame = useRef(null);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const t = setTimeout(() => setTick((n) => n + 1), 700);
+    return () => clearTimeout(t);
+  }, changes); // eslint-disable-line react-hooks/exhaustive-deps
+  // grow the frame with the form, so the page has one scroll bar
+  useEffect(() => {
+    const id = setInterval(() => {
+      const doc = frame.current?.contentDocument;
+      const h = doc?.documentElement?.scrollHeight;
+      if (h && Math.abs(h - height) > 4) setHeight(h);
+    }, 500);
+    return () => clearInterval(id);
+  }, [height]);
+  const src = `${window.location.pathname}#${path}${step ? `?step=${step}` : ""}`;
+  return (
+    <div className="admin-panel adm-preview">
+      <div className="admin-panel-h" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span>תצוגה מקדימה</span>
+        <button className="btn btn-sm" onClick={() => setTick((n) => n + 1)}>רענון</button>
+      </div>
+      <div className="admin-section">
+        {title && <p className="muted" style={{ marginTop: 0 }}>{title}</p>}
+        <iframe key={tick} ref={frame} src={src} title="תצוגה מקדימה של הטופס" style={{ height }} />
+      </div>
+    </div>
+  );
+}
+
+const fmtDate = (d) => new Date(d).toLocaleDateString("he-IL", { day: "numeric", month: "numeric", year: "numeric" });
+
+// "דיווחים שהתקבלו": every report, newest first (the rep screen's list, up to 200), with a link to
+// the rep screen and a permanent delete that asks for the backup password
+function ReportsPanel() {
+  const [rows, setRows] = useState(null);
+  const [kind, setKind] = useState("");
+  const [q, setQ] = useState("");
+  const [error, setError] = useState(null);
+  const load = () => api.searchReports({ ...(kind ? { type: kind } : {}), ...(q.trim() ? { q: q.trim() } : {}) }).then(setRows).catch(() => setError("טעינת הדיווחים נכשלה, נסו שוב."));
+  useEffect(() => { load(); }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function remove(r) {
+    if (!window.confirm(`למחוק לגמרי את דיווח מספר ${r.id} (${r.type === "lost" ? "אבדה" : "מציאה"}: ${r.item_name})?\nאי אפשר לבטל את המחיקה. גם התשובות, התמונות, פרטי הקשר וההתאמות של הדיווח יימחקו.`)) return;
+    const password = window.prompt("כדי למחוק, הקלידו את סיסמת הגיבוי:");
+    if (!password) return;
+    try {
+      await api.adminDeleteReport(r.id, password);
+      setRows((prev) => prev.filter((x) => x.id !== r.id));
+    } catch (e) {
+      window.alert(e.message === "401" ? "הסיסמה שגויה. הדיווח לא נמחק." : e.message === "503" ? "עדיין לא הוגדרה סיסמת גיבוי בשרת, אי אפשר למחוק." : "המחיקה נכשלה, נסו שוב.");
+    }
+  }
+
+  return (
+    <div className="admin-panel">
+      <div className="admin-panel-h">דיווחים שהתקבלו {rows && `(${rows.length}${rows.length === 200 ? "+" : ""})`}</div>
+      <div className="admin-section">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+          <select value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: "auto" }}>
+            <option value="">אבדות ומציאות</option>
+            <option value="lost">אבדות בלבד</option>
+            <option value="found">מציאות בלבד</option>
+          </select>
+          <input type="text" style={{ flex: "1 1 200px", width: "auto" }} placeholder="חיפוש לפי פריט או תיאור..." value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} />
+          <button className="btn" onClick={load}>חיפוש</button>
+        </div>
+        {error && <p className="err-text">{error}</p>}
+        {!rows && !error && <div className="loading"><span className="spinner" /> טוען דיווחים...</div>}
+        {rows && !rows.length && <p className="muted">אין דיווחים.</p>}
+        {rows && rows.length > 0 && (
+          <table className="adm-tbl">
+            <thead>
+              <tr><th>מספר</th><th>סוג</th><th>פריט</th><th>תאריך</th><th>מצב</th><th /></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.id}</td>
+                  <td><span className={"adm-kind " + r.type}>{r.type === "lost" ? "אבדה" : "מציאה"}</span></td>
+                  <td>{r.item_name}<div className="muted" style={{ fontSize: 12 }}>{r.main_name} / {r.sub_name}</div></td>
+                  <td>{fmtDate(r.created_at)}</td>
+                  <td>{{ open: "פתוח", matched: "נמצאה התאמה", closed: "סגור" }[r.status] || r.status}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <a className="btn btn-sm" href={`#/rep?report=${r.id}&type=${r.type}`}>פתיחה במסך הנציגה</a>{" "}
+                    <button className="btn btn-sm btn-da" onClick={() => remove(r)}>מחיקה</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function BulkAddPanel({ items, onClose }) {
   const [checked, setChecked] = useState(new Set());
   const [search, setSearch] = useState("");
@@ -1459,6 +1602,8 @@ export default function Admin() {
   const [newItemName, setNewItemName] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false); // false | true (contact fields) | "texts" (fixed texts)
+  const [tab, setTab] = useState("items"); // the top menu
+  const [openMains, setOpenMains] = useState(new Set()); // main categories opened in the side list
 
   function loadItems() { return api.adminListItems().then((r) => { setItems(r); setItemsLoaded(true); }); }
   function loadUniversal() { api.adminGetUniversalAttributes().then(setUniversal); }
@@ -1694,56 +1839,74 @@ export default function Admin() {
   const hiddenItems = items.filter((it) => it.is_hidden);
   const q = search.trim().toLowerCase();
   const filteredItems = q ? visibleItems.filter((it) => it.name.toLowerCase().includes(q)) : visibleItems;
-  const grouped = {};
+  const TABS = [
+    { id: "items", label: "פריטים" },
+    { id: "universal", label: "שאלות כלליות" },
+    { id: "contacts", label: "פרטי קשר" },
+    { id: "texts", label: "נוסחים" },
+    { id: "reports", label: "דיווחים שהתקבלו" },
+    { id: "settings", label: "הגדרות וגיבוי" },
+  ];
+  // the side list: main category → sub-category → items; a search opens every group
+  const tree = [];
   for (const it of filteredItems) {
-    const key = it.main_name + " / " + it.sub_name;
-    (grouped[key] ||= []).push(it);
+    let main = tree.find((m) => m.name === it.main_name);
+    if (!main) tree.push((main = { name: it.main_name, subs: [], count: 0 }));
+    let sub = main.subs.find((s) => s.name === it.sub_name);
+    if (!sub) main.subs.push((sub = { name: it.sub_name, items: [] }));
+    sub.items.push(it);
+    main.count++;
   }
+  const mainOpen = (name) => !!q || openMains.has(name) || selectedItem?.main_name === name;
+  const toggleMain = (name) => setOpenMains((prev) => { const n = new Set(prev); n.has(name) ? n.delete(name) : n.add(name); return n; });
+  const openTab = (id) => { setTab(id); setBulkOpen(false); };
 
   return (
-    <div className="page page-wide">
-      <div style={{ display: "flex", flexDirection: "column", gap: 16, marginBottom: 16 }}>
-        <OtherItemsPanel onCatalogChanged={loadItems} />
-        <OtherAnswersPanel />
-      </div>
+    <div className="adm">
+      <nav className="adm-tabs">
+        {TABS.map((t) => (
+          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => openTab(t.id)}>{t.label}</button>
+        ))}
+      </nav>
 
-      <div className="admin-layout">
-        <div className="admin-panel">
-          <div className="admin-panel-h">🗂️ פריטים ({visibleItems.length})</div>
-          <div className="admin-section">
-            <button
-              className="admin-add-btn"
-              style={{ marginBottom: 8 }}
-              onClick={() => { setBulkOpen(true); setSelectedItem(null); setSelectedUniversalId(null); }}
-            >
-              ☑️ הוספת שאלה לכמה פריטים
-            </button>
-            <div className="admin-search">
-              <input type="text" placeholder="חיפוש פריט..." value={search} onChange={(e) => setSearch(e.target.value)} />
-            </div>
-            <div className="admin-tree">
-              {Object.entries(grouped).map(([group, its]) => (
-                <div key={group}>
-                  <div className="admin-tree-group">{group}</div>
-                  {its.map((it) => (
-                    <div
-                      key={it.id}
-                      className={"admin-tree-item" + (selectedItem?.id === it.id ? " act" : "")}
-                      onClick={() => selectItem(it)}
-                    >
-                      <span>{it.name}</span>
+      {tab === "items" && (
+        <div className="adm-wrap">
+          {/* reports waiting for the admin ("אחר" items / answers); each panel shows only when it has rows */}
+          <div className="adm-full">
+            <OtherItemsPanel onCatalogChanged={loadItems} />
+            <OtherAnswersPanel />
+          </div>
+          <aside className="adm-side">
+            <div className="adm-side-head"><b>פריטים</b><span className="muted">{visibleItems.length} פריטים</span></div>
+            <input type="text" placeholder="חיפוש פריט..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <div className="adm-tree">
+              {tree.map((m) => (
+                <div key={m.name}>
+                  <button className="adm-cat" onClick={() => toggleMain(m.name)}>
+                    <span className={"adm-chev" + (mainOpen(m.name) ? " open" : "")}>‹</span>
+                    <span>{m.name}</span>
+                    <span className="adm-count">{m.count}</span>
+                  </button>
+                  {mainOpen(m.name) && (
+                    <div className="adm-kids">
+                      {m.subs.map((s) => (
+                        <div key={s.name}>
+                          {(m.subs.length > 1 || s.name !== m.name) && <div className="adm-sub">{s.name}</div>}
+                          {s.items.map((it) => (
+                            <button key={it.id} className={"adm-kid" + (selectedItem?.id === it.id ? " on" : "")} onClick={() => selectItem(it)}>
+                              {it.name}
+                            </button>
+                          ))}
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               ))}
               {!itemsLoaded && <div className="loading"><span className="spinner" /> טוען פריטים...</div>}
-              {itemsLoaded && !Object.keys(grouped).length && <p className="muted" style={{ padding: 8 }}>לא נמצאו פריטים.</p>}
+              {itemsLoaded && !tree.length && <p className="muted" style={{ padding: 8 }}>לא נמצאו פריטים.</p>}
             </div>
-          </div>
-          <div className="admin-section">
-            {!showNewItemForm && (
-              <button className="admin-add-btn" onClick={() => setShowNewItemForm(true)}>+ הוסף פריט חדש</button>
-            )}
+            {!showNewItemForm && <button className="admin-add-btn" onClick={() => setShowNewItemForm(true)}>+ פריט חדש</button>}
             {showNewItemForm && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <select value={newItemMain || ""} onChange={(e) => { setNewItemMain(Number(e.target.value) || null); setNewItemSub(null); }}>
@@ -1761,11 +1924,10 @@ export default function Admin() {
                 </div>
               </div>
             )}
-          </div>
-          {hiddenItems.length > 0 && (
-            <div className="admin-section">
+            <button className="admin-add-btn" onClick={() => { setBulkOpen(true); setSelectedItem(null); }}>הוספת שאלה לכמה פריטים</button>
+            {hiddenItems.length > 0 && (
               <details>
-                <summary className="muted" style={{ cursor: "pointer" }}>🙈 פריטים מוסתרים ({hiddenItems.length})</summary>
+                <summary className="muted" style={{ cursor: "pointer" }}>פריטים מוסתרים ({hiddenItems.length})</summary>
                 <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
                   {hiddenItems.map((it) => (
                     <div key={it.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
@@ -1775,108 +1937,43 @@ export default function Admin() {
                   ))}
                 </div>
               </details>
-            </div>
-          )}
-          <div className="admin-panel-h" style={{ borderTop: "1px solid var(--border)" }}>📋 שאלות בסיס (נשאלות בכל דיווח)</div>
-          <div className="admin-section">
-            <div className="admin-tree">
-              {sortedUniversal.map((a) => (
-                <div
-                  key={a.id}
-                  data-sort-group="universal"
-                  data-sort-id={a.id}
-                  onPointerDown={(e) => startUniversalDrag(e, a)}
-                  className={"admin-tree-item" + (selectedUniversalId === a.id ? " act" : "") + (draggingUniversal === a.id ? " dragging" : "")}
-                  onClick={() => selectUniversal(a.id)}
-                  title="לחיצה לעריכה, גרירה לשינוי הסדר"
+            )}
+          </aside>
+
+          <main className="adm-main">
+            {bulkOpen && <BulkAddPanel items={visibleItems} onClose={() => setBulkOpen(false)} />}
+
+            {!bulkOpen && !selectedItem && (
+              <div className="admin-panel">
+                <div className="admin-empty">
+                  <div>בחרו פריט מהרשימה בצד כדי לערוך אותו.</div>
+                </div>
+              </div>
+            )}
+
+            {!bulkOpen && selectedItem && (
+              <>
+                <div className="adm-itemhead">
+                  <div>
+                    <div className="muted">{selectedItem.main_name} / {selectedItem.sub_name}</div>
+                    <h1>{selectedItem.name}</h1>
+                  </div>
+                  <button className="btn btn-sm btn-soft" onClick={hideItem} title="הפריט יוסתר מכל הרשימות; דיווחים קודמים יישארו">מחיקת פריט</button>
+                </div>
+
+                <Section num={1} title="קטגוריה" summary={`${selectedItem.main_name} / ${selectedItem.sub_name}`}>
+                  <CategoryEditor item={selectedItem} categories={categories} onMoved={reloadAfterCategoryChange} />
+                </Section>
+
+                <Section
+                  num={2}
+                  title="מכיל, מוכל, סמוך"
+                  summary={[
+                    selectedItem.can_contain_items && "מכיל פריטים",
+                    selectedItem.can_be_contained && "יכול להיות בתוך משהו",
+                    selectedItem.can_have_nearby && "פריטים בסמוך",
+                  ].filter(Boolean).join(" · ") || "כבוי"}
                 >
-                  <span className="muted" style={{ cursor: "grab" }}>⠿</span>
-                  <span>{a.name}</span>
-                  {!!a.required && <span className="badge badge-wa">חובה</span>}
-                  {!!a.conditions && <span className="badge badge-gray" title={"תוצג רק אם " + describeConditions(a.conditions, universal)}>בתנאי</span>}
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="admin-section">
-            <NewAttributeForm onSubmit={addUniversalAttribute} />
-          </div>
-          <div className="admin-section" style={{ borderTop: "1px solid var(--border)" }}>
-            <button className="admin-add-btn" onClick={() => { setContactsOpen(true); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
-              📇 עריכת פרטי קשר בטופס
-            </button>
-            <button className="admin-add-btn" style={{ marginTop: 8 }} onClick={() => { setContactsOpen("texts"); setBulkOpen(false); setSelectedItem(null); setSelectedUniversalId(null); }}>
-              ✏️ עריכת טקסטים קבועים בטופס
-            </button>
-            <BackupButton />
-          </div>
-
-        </div>
-
-        <div style={{ minWidth: 0 }}>
-          {bulkOpen && <BulkAddPanel items={visibleItems} onClose={() => setBulkOpen(false)} />}
-
-          {contactsOpen === true && <ContactFieldsPanel onClose={() => setContactsOpen(false)} />}
-          {contactsOpen === "texts" && <UiTextsPanel onClose={() => setContactsOpen(false)} />}
-
-          {!bulkOpen && !contactsOpen && !selectedItem && !selectedUniversal && (
-            <div className="admin-panel">
-              <div className="admin-empty">
-                <div className="admin-empty-icon">🗂️</div>
-                <div>בחר/י שאלת בסיס או פריט מהרשימה בצד כדי לערוך אותו.</div>
-              </div>
-            </div>
-          )}
-
-          {selectedUniversal && (
-            <div className="admin-panel">
-              <div className="admin-panel-h">עריכת שאלת בסיס</div>
-              <div className="admin-section">
-                <ConditionsEditor
-                  key={selectedUniversal.id}
-                  attr={selectedUniversal}
-                  candidates={universal}
-                  onSave={async (conditions) => {
-                    const r = await api.adminSetUniversalConditions(selectedUniversal.id, conditions);
-                    setUniversal((prev) => prev.map((a) => (a.id === selectedUniversal.id ? { ...a, conditions: r.conditions } : a)));
-                  }}
-                />
-                <QuestionCard
-                  attr={selectedUniversal}
-                  onRename={(name) => renameAttribute(selectedUniversal.id, name, true)}
-                  onSetWeight={(w) => setUniversalWeight(selectedUniversal.id, w)}
-                  onSetRequired={(r) => setUniversalRequired(selectedUniversal.id, r)}
-                  onSetAllowOther={(on) => setUniversalAllowOther(selectedUniversal.id, on)}
-                  onSetType={(t, m) => setType(selectedUniversal.id, t, m, true)}
-                  onAddValue={(v) => addValue(selectedUniversal.id, v, true)}
-                  onDeleteValue={(v) => deleteValue(selectedUniversal, v, true)}
-                  onDeleteValues={(vals) => deleteValues(selectedUniversal, vals, true)}
-                  onSetValueDetail={(v, k, p, r) => setValueDetail(selectedUniversal.id, v, k, p, r, true)}
-                  onReorderValues={(values) => reorderValues(selectedUniversal.id, values, true)}
-                  onRenameValue={(v, t) => renameValue(selectedUniversal.id, v, t, true)}
-                  onCopyValues={(fromId) => copyValuesInto(selectedUniversal.id, fromId, true)}
-                  onFollowupsChanged={loadUniversal}
-                  onReload={loadUniversal}
-                  onDelete={() => deleteAttributeEntirely(selectedUniversal.id, true)}
-                />
-              </div>
-            </div>
-          )}
-
-          {selectedItem && (
-            <div className="admin-panel">
-              <div className="item-header">
-                <div>
-                  <div className="item-header-title">{selectedItem.name}</div>
-                  <div className="item-header-sub">{selectedItem.main_name} / {selectedItem.sub_name}</div>
-                </div>
-                <button className="btn btn-sm btn-soft" onClick={hideItem} title="הפריט יוסתר מכל הרשימות; דיווחים קודמים יישארו">🗑 מחק פריט</button>
-              </div>
-              <div className="admin-section">
-                <CategoryEditor item={selectedItem} categories={categories} onMoved={reloadAfterCategoryChange} />
-
-                <div style={{ marginBottom: 18, paddingBottom: 16, borderBottom: "1px solid var(--border)" }}>
-                  <label>שאלות מיוחדות</label>
                   <div className="flag-grid">
                     <label className="flag-chip">
                       <input type="checkbox" checked={!!selectedItem.can_contain_items} onChange={(e) => setFlag("can_contain_items", e.target.checked)} />
@@ -1891,6 +1988,10 @@ export default function Admin() {
                       "פריטים נוספים בסמוך?"
                     </label>
                   </div>
+                  <ItemContainersEditor item={selectedItem} items={visibleItems} />
+                </Section>
+
+                <Section num={3} title="כמות" summary={selectedItem.multi_unit ? `עד ${selectedItem.max_units || 5} יחידות` : "יחידה אחת"}>
                   {/* multi-unit: the option, its max and its wording live in one box so they read as one setting */}
                   <div className={"units-box" + (selectedItem.multi_unit ? " on" : "")}>
                     <label className="units-box-head">
@@ -1930,55 +2031,158 @@ export default function Admin() {
                       </div>
                     )}
                   </div>
-                </div>
+                </Section>
 
-                <ItemContainersEditor item={selectedItem} items={visibleItems} />
+                <Section num={4} title="מאפייני הפריט" summary={attrs.length ? `${attrs.length} שאלות` : "אין שאלות"} defaultOpen>
+                  <div className="muted" style={{ fontWeight: 600, color: "var(--text)" }}>שאלות לתיאור הפריט</div>
+                  {!attrs.length && <p className="muted" style={{ margin: 0 }}>לפריט זה אין שאלות מוגדרות.</p>}
+                  {sortedQuestions.map((a) => (
+                    <QuestionCard
+                      key={a.id}
+                      collapsible
+                      attr={a}
+                      sortProps={{ "data-sort-group": "questions", "data-sort-id": a.id }}
+                      dragging={draggingQuestion === a.id}
+                      dragHandle={<span className="drag-handle" title="גרירה לשינוי הסדר" onPointerDown={(e) => startQuestionDrag(e, a)}>⠿</span>}
+                      onDeleteValues={(vals) => deleteValues(a, vals, false)}
+                      onSetValueDetail={(v, k, p, r) => setValueDetail(a.id, v, k, p, r, false)}
+                      onRename={(name) => renameAttribute(a.id, name, false)}
+                      onSetWeight={(w) => setWeight(a.id, w)}
+                      onSetRequired={(r) => setRequired(a.id, r)}
+                      onSetAllowOther={(on) => setAllowOther(a.id, on)}
+                      onSetType={(t, m) => setType(a.id, t, m, false)}
+                      onAddValue={(v) => addValue(a.id, v, false)}
+                      onDeleteValue={(v) => deleteValue(a, v, false)}
+                      onReorderValues={(values) => reorderValues(a.id, values, false)}
+                      onRenameValue={(v, t) => renameValue(a.id, v, t, false)}
+                      onCopyValues={(fromId) => copyValuesInto(a.id, fromId, false)}
+                      onFollowupsChanged={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
+                      onReload={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
+                      topExtra={
+                        <ConditionsEditor
+                          compact
+                          attr={a}
+                          candidates={attrs}
+                          onSave={async (conditions) => {
+                            const r = await api.adminSetItemConditions(selectedItem.id, a.id, conditions);
+                            setAttrs((prev) => prev.map((x) => (x.id === a.id ? { ...x, conditions: r.conditions } : x)));
+                          }}
+                        />
+                      }
+                      onDelete={() => removeItemAttribute(a)}
+                    />
+                  ))}
+                  <NewAttributeForm allowExisting onSubmit={addItemAttribute} />
+                  <CopyQuestionsPanel item={selectedItem} items={visibleItems} onDone={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)} />
+                </Section>
 
-                <CopyQuestionsPanel item={selectedItem} items={visibleItems} onDone={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)} />
-                {!attrs.length && <p className="muted" style={{ marginBottom: 12 }}>לפריט זה אין שאלות מוגדרות.</p>}
-                {attrs.length > 1 && <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>גררו את ⠿ כדי לשנות את סדר השאלות.</p>}
-                {sortedQuestions.map((a) => (
-                  <QuestionCard
-                    key={a.id}
-                    attr={a}
-                    sortProps={{ "data-sort-group": "questions", "data-sort-id": a.id }}
-                    dragging={draggingQuestion === a.id}
-                    dragHandle={<span className="drag-handle" title="גרירה לשינוי הסדר" onPointerDown={(e) => startQuestionDrag(e, a)}>⠿</span>}
-                    onDeleteValues={(vals) => deleteValues(a, vals, false)}
-                    onSetValueDetail={(v, k, p, r) => setValueDetail(a.id, v, k, p, r, false)}
-                    onRename={(name) => renameAttribute(a.id, name, false)}
-                    onSetWeight={(w) => setWeight(a.id, w)}
-                    onSetRequired={(r) => setRequired(a.id, r)}
-                    onSetAllowOther={(on) => setAllowOther(a.id, on)}
-                    onSetType={(t, m) => setType(a.id, t, m, false)}
-                    onAddValue={(v) => addValue(a.id, v, false)}
-                    onDeleteValue={(v) => deleteValue(a, v, false)}
-                    onReorderValues={(values) => reorderValues(a.id, values, false)}
-                    onRenameValue={(v, t) => renameValue(a.id, v, t, false)}
-                    onCopyValues={(fromId) => copyValuesInto(a.id, fromId, false)}
-                    onFollowupsChanged={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
-                    onReload={() => api.adminGetItemAttributes(selectedItem.id).then(setAttrs)}
-                    topExtra={
-                      <ConditionsEditor
-                        compact
-                        attr={a}
-                        candidates={attrs}
-                        onSave={async (conditions) => {
-                          const r = await api.adminSetItemConditions(selectedItem.id, a.id, conditions);
-                          setAttrs((prev) => prev.map((x) => (x.id === a.id ? { ...x, conditions: r.conditions } : x)));
-                        }}
-                      />
-                    }
-                    onDelete={() => removeItemAttribute(a)}
-                  />
-                ))}
-
-                <NewAttributeForm allowExisting onSubmit={addItemAttribute} />
-              </div>
-            </div>
-          )}
+                <FormPreview path={`/preview/${selectedItem.id}`} changes={[selectedItem, attrs]} title={`כך המדווח רואה את הטופס אחרי שבחר ${selectedItem.name}.`} />
+              </>
+            )}
+          </main>
         </div>
-      </div>
+      )}
+
+      {tab === "universal" && (
+        <div className="adm-wrap">
+          <aside className="adm-side">
+            <div className="adm-side-head"><b>שאלות כלליות</b><span className="muted">נשאלות בכל דיווח</span></div>
+            <div className="adm-tree">
+              {sortedUniversal.map((a) => (
+                <div
+                  key={a.id}
+                  data-sort-group="universal"
+                  data-sort-id={a.id}
+                  onPointerDown={(e) => startUniversalDrag(e, a)}
+                  className={"admin-tree-item" + (selectedUniversalId === a.id ? " act" : "") + (draggingUniversal === a.id ? " dragging" : "")}
+                  onClick={() => selectUniversal(a.id)}
+                  title="לחיצה לעריכה, גרירה לשינוי הסדר"
+                >
+                  <span className="muted" style={{ cursor: "grab" }}>⠿</span>
+                  <span style={{ flex: 1, marginInlineStart: 6 }}>{a.name}</span>
+                  {!!a.required && <span className="badge badge-wa">חובה</span>}
+                  {!!a.conditions && <span className="badge badge-gray" title={"תוצג רק אם " + describeConditions(a.conditions, universal)}>בתנאי</span>}
+                </div>
+              ))}
+            </div>
+            <NewAttributeForm onSubmit={addUniversalAttribute} />
+          </aside>
+          <main className="adm-main">
+            {!selectedUniversal && (
+              <div className="admin-panel">
+                <div className="admin-empty"><div>בחרו שאלה מהרשימה בצד כדי לערוך אותה.</div></div>
+              </div>
+            )}
+            {selectedUniversal && (
+              <div className="admin-panel">
+                <div className="admin-panel-h">עריכת שאלה כללית</div>
+                <div className="admin-section">
+                  <ConditionsEditor
+                    key={selectedUniversal.id}
+                    attr={selectedUniversal}
+                    candidates={universal}
+                    onSave={async (conditions) => {
+                      const r = await api.adminSetUniversalConditions(selectedUniversal.id, conditions);
+                      setUniversal((prev) => prev.map((a) => (a.id === selectedUniversal.id ? { ...a, conditions: r.conditions } : a)));
+                    }}
+                  />
+                  <QuestionCard
+                    attr={selectedUniversal}
+                    onRename={(name) => renameAttribute(selectedUniversal.id, name, true)}
+                    onSetWeight={(w) => setUniversalWeight(selectedUniversal.id, w)}
+                    onSetRequired={(r) => setUniversalRequired(selectedUniversal.id, r)}
+                    onSetAllowOther={(on) => setUniversalAllowOther(selectedUniversal.id, on)}
+                    onSetType={(t, m) => setType(selectedUniversal.id, t, m, true)}
+                    onAddValue={(v) => addValue(selectedUniversal.id, v, true)}
+                    onDeleteValue={(v) => deleteValue(selectedUniversal, v, true)}
+                    onDeleteValues={(vals) => deleteValues(selectedUniversal, vals, true)}
+                    onSetValueDetail={(v, k, p, r) => setValueDetail(selectedUniversal.id, v, k, p, r, true)}
+                    onReorderValues={(values) => reorderValues(selectedUniversal.id, values, true)}
+                    onRenameValue={(v, t) => renameValue(selectedUniversal.id, v, t, true)}
+                    onCopyValues={(fromId) => copyValuesInto(selectedUniversal.id, fromId, true)}
+                    onFollowupsChanged={loadUniversal}
+                    onReload={loadUniversal}
+                    onDelete={() => deleteAttributeEntirely(selectedUniversal.id, true)}
+                  />
+                </div>
+              </div>
+            )}
+            <FormPreview path="/preview" step={2} changes={[universal]} title="כך נראה שלב &quot;מיקום ותאריך&quot; בטופס. כדי לראות את שאלות הפריט, בחרו פריט בשלב הראשון." />
+          </main>
+        </div>
+      )}
+
+      {tab === "contacts" && (
+        <div className="adm-single">
+          <ContactFieldsPanel />
+          <FormPreview path="/preview" step={3} title="כך נראה שלב &quot;פרטי קשר&quot; בטופס." />
+        </div>
+      )}
+
+      {tab === "texts" && (
+        <div className="adm-single">
+          <UiTextsPanel />
+          <FormPreview path="/preview" title="תצוגה מקדימה של הטופס. בחרו פריט כדי לראות את הנוסחים במקומם. אחרי שמירת נוסח לוחצים על &quot;רענון&quot;." />
+        </div>
+      )}
+
+      {tab === "reports" && (
+        <div className="adm-single">
+          <ReportsPanel />
+        </div>
+      )}
+
+      {tab === "settings" && (
+        <div className="adm-single">
+          <div className="admin-panel">
+            <div className="admin-panel-h">גיבוי</div>
+            <div className="admin-section">
+              <p className="muted" style={{ marginTop: 0 }}>הורדת קובץ עם כל הנתונים של האתר: הפריטים, השאלות והדיווחים. ההורדה מבקשת את סיסמת הגיבוי.</p>
+              <BackupButton />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

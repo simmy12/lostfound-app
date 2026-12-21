@@ -497,6 +497,20 @@ router.post("/admin/backup", asyncHandler(async (req, res) => {
   }
 }));
 
+// delete one report for good (the admin's "דיווחים שהתקבלו" screen). The admin screen has no
+// login, so this asks for the same password as the backup. Its answers, photos, contact details,
+// matches and links to other reports go with it (ON DELETE CASCADE); the other reports stay.
+router.post("/admin/reports/:id/delete", asyncHandler(async (req, res) => {
+  const expected = process.env.BACKUP_PASSWORD;
+  if (!expected) return res.status(503).json({ error: "BACKUP_PASSWORD is not set" });
+  if (!crypto.timingSafeEqual(sha(req.body.password || ""), sha(expected))) return res.status(401).json({ error: "wrong password" });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "bad id" });
+  const r = await pool.query(`DELETE FROM reports WHERE id = $1`, [id]);
+  if (!r.rowCount) return res.status(404).json({ error: "not found" });
+  res.json({ ok: true });
+}));
+
 // set one of the report form's fixed texts; an empty value goes back to the default wording
 router.put("/admin/ui-texts/:key", asyncHandler(async (req, res) => {
   const value = (req.body.value || "").trim();

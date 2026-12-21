@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { formatAnswerValue } from "../format";
 import { UiTexts, makeText, useText } from "../uiTexts";
@@ -37,8 +37,13 @@ const isChoice = (attr) => (attr.input_type === "single" || attr.input_type === 
 const maxPicks = (attr) => (attr.input_type === "multi" ? attr.max_select || 2 : 1);
 
 function attrLabel(attr) {
-  if (isChoice(attr) && maxPicks(attr) > 1) return `${attr.name} (ניתן לבחור עד ${maxPicks(attr)})`;
   return attr.name;
+}
+
+// the small grey line under a question: how many answers may be picked
+function AttrHint({ attr }) {
+  if (!isChoice(attr) || maxPicks(attr) <= 1) return null;
+  return <div className="fhint">אפשר לסמן עד {maxPicks(attr)}</div>;
 }
 
 // a plain yes/no gate (exactly "כן" and "לא") stays a strict single choice — picking both at
@@ -63,7 +68,7 @@ function DetailField({ v, detail, onChange }) {
     return (
       <div className="detail-box">
         <div className="q-label" style={{ marginBottom: 6 }}>{v.detail_prompt || "לפרט"} אותיות או שם?</div>
-        <div className="opts" style={{ marginBottom: 8 }}>
+        <div className="opts choice" style={{ marginBottom: 8 }}>
           <button type="button" className={"opt-btn" + (d.mode === "letters" ? " sel" : "") + (missing && !d.mode ? " q-err" : "")} onClick={() => onChange({ ...d, mode: "letters", letters })}>רק אותיות</button>
           <button type="button" className={"opt-btn" + (d.mode === "text" ? " sel" : "")} onClick={() => onChange({ ...d, mode: "text" })}>שם</button>
         </div>
@@ -392,6 +397,7 @@ function Followups({ values, pickedIds, allAnswers, onAnswer }) {
       {fus.map(({ fu, parent }) => (
         <QuestionBlock key={fu.id} attr={fu} answered={isAnswered(fu, allAnswers[fu.id])}>
           <div className="q-label">↳ {attrLabel(fu)}{fu.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
+          <AttrHint attr={fu} />
           <AttributeField attr={fu} value={allAnswers[fu.id]} onChange={(a) => onAnswer({ ...a, parent_value_id: parent })} />
         </QuestionBlock>
       ))}
@@ -431,7 +437,7 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
   if (isChoice(attr) && isYesNo(attr)) {
     return (
       <div>
-        <div className="opts">
+        <div className="opts choice">
           {attr.values.map((v) => (
             <button
               key={v.id}
@@ -475,7 +481,7 @@ function AttributeField({ attr, value, onChange, allAnswers, onAnswer }) {
           <input type="text" className="opt-search" placeholder="חיפוש..." value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
         {searchable && q && !shown.length && <p className="muted" style={{ margin: "4px 0" }}>לא נמצאו תשובות מתאימות.</p>}
-        <div className="opts">
+        <div className={"opts choice" + (cap > 1 ? " multi" : "")}>
           {shown.map((v, i) => {
             const isSel = selected.includes(v.id);
             const disabled = !isSel && atCap;
@@ -605,7 +611,7 @@ function QuestionBlock({ attr, answered, children }) {
   return (
     <div className={"q-block" + (missing ? " q-err" : "")}>
       {children}
-      {missing && <div className="q-err-msg">שדה חובה</div>}
+      {missing && <div className="q-err-msg">{isChoice(attr) ? "יש לבחור תשובה" : "יש למלא את השדה"}</div>}
     </div>
   );
 }
@@ -613,7 +619,9 @@ function QuestionBlock({ attr, answered, children }) {
 // Lets the reporter find an item either by browsing category -> sub-category -> item, or by
 // typing a free-text search across the whole catalog — one method at a time, toggled by a tab bar.
 // Reports the chosen item ({id, name}) up via onSelect; null when nothing is chosen (yet).
-function ItemPicker({ categories, searchLabel, onSelect, selectedItemId }) {
+// primary: the report's own item (step 1) — a required label with a hint, and once an item is picked
+// it shows as a chip with "שינוי" instead of the search box (demo design)
+function ItemPicker({ categories, searchLabel, onSelect, selectedItemId, selectedName, primary = false }) {
   const text = useText();
   const [mode, setMode] = useState("search"); // search first — it's the fastest path for most people
   const [mainId, setMainId] = useState(null);
@@ -713,13 +721,30 @@ function ItemPicker({ categories, searchLabel, onSelect, selectedItemId }) {
         </>
       )}
 
-      {mode === "search" && (
+      {mode === "search" && primary && selectedItemId && (
         <div className="q-block">
-          <label>{searchLabel || text("which_item")}</label>
-          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="למשל: מעיל, ארנק, משקפיים..." autoFocus />
+          <div className="q-label">{searchLabel}<span style={{ color: "#b91c1c" }}> *</span></div>
+          <div className="picked">
+            <span className="pickname">{selectedName}</span>
+            <button type="button" className="btn btn-sm" onClick={() => { onSelect(null); setQuery(""); }}>שינוי</button>
+          </div>
+        </div>
+      )}
+
+      {mode === "search" && !(primary && selectedItemId) && (
+        <div className="q-block">
+          {primary ? (
+            <>
+              <div className="q-label">{searchLabel}<span style={{ color: "#b91c1c" }}> *</span></div>
+              <div className="fhint">כתבו במילים שלכם, למשל: ארנק, ת"ז, פלאפון, שרשרת</div>
+            </>
+          ) : (
+            <label>{searchLabel || text("which_item")}</label>
+          )}
+          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={primary ? "התחילו להקליד..." : "למשל: מעיל, ארנק, משקפיים..."} autoFocus={window.self === window.top} /* not inside the admin's preview frame: it would scroll the admin page */ />
           {query.trim() && searching && <div className="loading"><span className="spinner" /> מחפש...</div>}
           {searchResults.length > 0 && (
-            <div className="opts">
+            <div className="opts sugg">
               {searchResults.map((it) => (
                 <button
                   type="button"
@@ -755,7 +780,7 @@ function ContainerPicker({ forItemId, categories, onSelect, selectedItemId }) {
   return (
     <div className="q-block">
       <label>בחר/י מהרשימה</label>
-      <div className="opts">
+      <div className="opts sugg">
         {options.map((it) => (
           <button
             type="button"
@@ -833,6 +858,7 @@ function SubReportPicker({ categories, label, onChange, onRemove, containerMode,
         {item && shownOf(itemAttrs, answers).map((attr, i) => (
           <div className="q-block" key={attr.id}>
             <div className="q-label"><span className="q-num">{i + 1}</span>{attrLabel(attr)}</div>
+            <AttrHint attr={attr} />
             <AttributeField
               attr={attr}
               value={answers[attr.id]}
@@ -883,7 +909,7 @@ function LinkedItemsList({ title, prompt, hint, items, setItems, categories, con
   return (
     <div className="q-block">
       <div className="q-label">{prompt}</div>
-      <div className="opts" style={{ marginBottom: 6 }}>
+      <div className="opts choice" style={{ marginBottom: 6 }}>
         <button type="button" className={"opt-btn" + (asking === true ? " sel" : "")} onClick={asking === true ? () => { setAsking(null); setItems([]); } : answerYes}>כן</button>
         <button type="button" className={"opt-btn" + (asking === false ? " sel" : "")} onClick={() => { setAsking(asking === false ? null : false); setItems([]); }}>לא</button>
       </div>
@@ -920,10 +946,14 @@ function LinkedItemsList({ title, prompt, hint, items, setItems, categories, con
 }
 
 // repMode: a rep filling the form for someone who phoned in — after sending, she lands on her
-// search/matches screen with this report selected instead of the "sent" confirmation
-export default function CitizenWizard({ repMode = false }) {
+// search/matches screen with this report selected instead of the "sent" confirmation.
+// preview: shown inside the admin screen (an iframe on /preview or /preview/<item id>) — starts on
+// that item's questions, any step can be opened from the top, and nothing is ever sent.
+export default function CitizenWizard({ repMode = false, preview = false }) {
   const navigate = useNavigate();
-  const [step, setStep] = useState(0);
+  const { itemId: previewItemId } = useParams();
+  const [searchParams] = useSearchParams();
+  const [step, setStep] = useState(preview ? Number(searchParams.get("step")) || 0 : 0);
   const [type, setType] = useState("lost");
   const [categories, setCategories] = useState([]);
   const [item, setItem] = useState(null); // {id, name}
@@ -958,6 +988,10 @@ export default function CitizenWizard({ repMode = false }) {
   useEffect(() => { api.getCategories().then(setCategories); }, []);
   useEffect(() => { api.getUniversalAttributes().then(setUniversalAttrs); }, []);
   useEffect(() => { api.getContactFields().then(setContactFields); }, []);
+  useEffect(() => {
+    if (!preview || !previewItemId) return;
+    api.getItem(previewItemId).then((it) => { setItem({ id: it.id, name: it.name }); setStep(1); }).catch(() => {});
+  }, [preview, previewItemId]);
   useEffect(() => {
     if (item) {
       api.getItemAttributes(item.id).then(setItemAttrs);
@@ -1022,6 +1056,7 @@ export default function CitizenWizard({ repMode = false }) {
   }
 
   async function submit() {
+    if (preview) return window.alert("זו תצוגה מקדימה, הדיווח לא נשלח.");
     // a question's follow-ups are saved with it (flattenAnswers drops those whose answer isn't picked)
     const itemAttrIds = new Set([...shownItems(answers), ...activeFollowups(shownItems(answers), answers)].map((a) => a.id));
     const universalAttrIds = new Set([...shownUniversal, ...activeFollowups(shownUniversal, answers)].map((a) => a.id));
@@ -1075,9 +1110,15 @@ export default function CitizenWizard({ repMode = false }) {
       <datalist id="cities-datalist">
         {[...new Set([...ISRAELI_CITIES, ...extraCities])].map((c) => <option key={c} value={c} />)}
       </datalist>
+      {preview && <div className="preview-banner">תצוגה מקדימה: כך המדווחים רואים את הטופס. אפשר ללחוץ על כל שלב למעלה. שום דבר לא נשלח.</div>}
+      {!repMode && <h1 className="form-title">דיווח על אבדה או מציאה</h1>}
       <div className="progress-wrap">
         {STEPS.map((s, i) => (
-          <div className="step-label" key={s}>
+          <div
+            className={"step-label" + (i === step ? " cur" : "") + (i < step ? " ok" : "") + (preview || i < step ? " can-jump" : "")}
+            key={s}
+            onClick={() => { if (preview || i < step) goTo(i); }}
+          >
             <div className={"step-dot" + (i < step ? " done" : i === step ? " act" : "")}>
               {i < step ? "✓" : i + 1}
             </div>
@@ -1086,20 +1127,19 @@ export default function CitizenWizard({ repMode = false }) {
         ))}
       </div>
 
-      <div className="card" style={{ display: step === 0 ? undefined : "none" }}>
+      <div style={{ display: step === 0 ? undefined : "none" }}>
+      <div className="card">
+          <div className="card-h">מה נאבד / מה נמצא</div>
           <div className="card-b">
-            <div className="type-card-row">
-              <div className={"type-card" + (type === "lost" ? " act" : "")} onClick={() => setType("lost")}>
-                <div className="type-icon">🔍</div>
-                <div className="type-title">אבידה</div>
-              </div>
-              <div className={"type-card" + (type === "found" ? " act" : "")} onClick={() => setType("found")}>
-                <div className="type-icon">📦</div>
-                <div className="type-title">מציאה</div>
+            <div className="q-block">
+              <div className="q-label">אבדה או מציאה?<span style={{ color: "#b91c1c" }}> *</span></div>
+              <div className="opts choice">
+                <button type="button" className={"opt-btn" + (type === "lost" ? " sel" : "")} onClick={() => setType("lost")}>איבדתי משהו</button>
+                <button type="button" className={"opt-btn" + (type === "found" ? " sel" : "")} onClick={() => setType("found")}>מצאתי משהו</button>
               </div>
             </div>
 
-            <ItemPicker categories={categories} searchLabel={type === "lost" ? "מה איבדתי" : "מה מצאתי"} selectedItemId={item?.id} onSelect={setItem} />
+            <ItemPicker primary categories={categories} searchLabel="מה היה הפריט?" selectedItemId={item?.id} selectedName={item?.name} onSelect={setItem} />
 
             {itemMeta?.is_other_placeholder && (
               <div className="q-block">
@@ -1114,26 +1154,28 @@ export default function CitizenWizard({ repMode = false }) {
               </div>
             )}
 
+          </div>
+      </div>
             <div className="form-actions">
-              <span />
               <button
                 className="btn btn-pr btn-lg"
                 disabled={!item}
                 onClick={() => tryNext(itemMeta?.is_other_placeholder && !otherItemText.trim(), 1)}
               >
-                המשך ←
+                הבא
               </button>
+              <span />
             </div>
-          </div>
       </div>
 
-      <div className="card" style={{ display: step === 1 ? undefined : "none" }}>
+      <div style={{ display: step === 1 ? undefined : "none" }}>
+      <div className="card">
           <div className="card-h">פרטי הפריט</div>
           <div className="card-b">
             {itemMeta?.multi_unit && itemMeta.units_prompt && (
               <div className="q-block">
                 <div className="q-label">{itemMeta.units_prompt}</div>
-                <div className="opts">
+                <div className="opts choice">
                   {Array.from({ length: itemMeta.max_units || 5 }, (_, i) => i + 1).map((n) => (
                     <button key={n} type="button" className={"opt-btn" + (unitCount === n && !unitExtra ? " sel" : "")} onClick={() => { setUnitCount(n); setUnitExtra(null); }}>
                       {n}
@@ -1148,13 +1190,13 @@ export default function CitizenWizard({ repMode = false }) {
                 {unitCount > 1 && itemMeta.units_hint && <p className="muted" style={{ margin: "6px 0 0" }}>{itemMeta.units_hint}</p>}
               </div>
             )}
-            {itemAttrs.length === 0 && <p className="muted">לפריט זה אין שאלות נוספות.</p>}
-            {[answers, ...extraUnits].map((unitAns, u) => (
-              <div key={u} className={multiUnit ? "unit-block" : undefined}>
-                {multiUnit && <div className="unit-title">{itemName} {u + 1}</div>}
+            {[answers, ...extraUnits].map((unitAns, u) => itemAttrs.length > 0 && (
+              <div key={u} className="desc-panel">
+                <div className="desc-panel-h">תיאור: {itemName}{multiUnit ? ` ${u + 1}` : ""}</div>
                 {shownItems(unitAns).map((attr, i) => (
                   <QuestionBlock key={attr.id} attr={attr} answered={isAnswered(attr, unitAns[attr.id])}>
                     <div className="q-label"><span className="q-num">{i + 1}</span>{attrLabel(attr)}{attr.required && <span style={{ color: "#b91c1c" }}> *</span>}</div>
+                    <AttrHint attr={attr} />
                     <AttributeField
                       attr={attr}
                       value={unitAns[attr.id]}
@@ -1215,15 +1257,17 @@ export default function CitizenWizard({ repMode = false }) {
             </div>
             {showErrors && linkedMissing && <p className="err-text">ענית "כן" — יש לבחור את הפריט, או לסמן "לא".</p>}
             {showErrors && contentsTooFew && <p className="err-text">יש להזין לפחות {MIN_CONTENTS} פריטים שהיו בתוך ה{itemName}.</p>}
-            <div className="form-actions">
-              <button className="btn" onClick={() => goTo(0)}>→ חזרה</button>
-              <button className="btn btn-pr btn-lg" onClick={() => tryNext(step1Incomplete, 2)}>המשך ←</button>
-            </div>
           </div>
       </div>
+            <div className="form-actions">
+              <button className="btn btn-pr btn-lg" onClick={() => tryNext(step1Incomplete, 2)}>הבא</button>
+              <button className="btn btn-lg" onClick={() => goTo(0)}>חזור</button>
+            </div>
+      </div>
 
-      <div className="card" style={{ display: step === 2 ? undefined : "none" }}>
-          <div className="card-h">מיקום ותאריך</div>
+      <div style={{ display: step === 2 ? undefined : "none" }}>
+      <div className="card">
+          <div className="card-h">מתי ואיפה</div>
           <div className="card-b">
             {shownUniversal.map((attr, i) => (
               <QuestionBlock key={attr.id} attr={attr} answered={isAnswered(attr, answers[attr.id])}>
@@ -1231,11 +1275,12 @@ export default function CitizenWizard({ repMode = false }) {
                 <AttributeField attr={attr} value={answers[attr.id]} onChange={setAnswer} allAnswers={answers} onAnswer={setAnswer} />
               </QuestionBlock>
             ))}
-            <div className="form-actions">
-              <button className="btn" onClick={() => goTo(1)}>→ חזרה</button>
-              <button className="btn btn-pr btn-lg" onClick={() => tryNext(step2Incomplete, 3)}>המשך ←</button>
-            </div>
           </div>
+      </div>
+            <div className="form-actions">
+              <button className="btn btn-pr btn-lg" onClick={() => tryNext(step2Incomplete, 3)}>הבא</button>
+              <button className="btn btn-lg" onClick={() => goTo(1)}>חזור</button>
+            </div>
       </div>
 
       <div style={{ display: step === 3 ? undefined : "none" }}>
@@ -1295,7 +1340,7 @@ export default function CitizenWizard({ repMode = false }) {
           )}
 
           <div className="card">
-            <div className="card-h">פרטי קשר</div>
+            <div className="card-h">פרטים אישיים</div>
             <div className="card-b">
               {contactFields.map((field) => {
                 const value = field.column_name ? contact[field.column_name] : contactExtra[field.id] || "";
@@ -1321,7 +1366,6 @@ export default function CitizenWizard({ repMode = false }) {
           </div>
 
           <div className="form-actions">
-            <button className="btn" onClick={() => goTo(2)}>→ חזרה</button>
             <button
               className="btn btn-pr btn-lg"
               disabled={step1Incomplete || step2Incomplete || (itemMeta?.is_other_placeholder && !otherItemText.trim())}
@@ -1332,8 +1376,9 @@ export default function CitizenWizard({ repMode = false }) {
                 setTimeout(() => document.querySelector(".input-err")?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
               }}
             >
-              ✓ שלח דיווח
+              שליחת הדיווח
             </button>
+            <button className="btn btn-lg" onClick={() => goTo(2)}>חזור</button>
           </div>
       </div>
     </div>

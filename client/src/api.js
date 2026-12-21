@@ -32,6 +32,16 @@ export const api = {
     if (!res.ok) throw new Error(String(res.status));
     return res.blob();
   },
+  // throws with the status code in the message (401 = wrong password)
+  adminDeleteReport: async (id, password) => {
+    const res = await fetch(BASE + `/admin/reports/${id}/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    return res.json();
+  },
   adminSetUiText: (key, value) => req(`/admin/ui-texts/${key}`, { method: "PUT", body: JSON.stringify({ value }) }),
   photoUrl: (reportId, photoId) => `${BASE}/reports/${reportId}/photos/${photoId}`,
 
