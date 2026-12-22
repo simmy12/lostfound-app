@@ -1,4 +1,8 @@
 -- ===================== Lost & Found DB Schema =====================
+-- The starting point: the whole structure as it stood when numbered migrations began (Dec 2026).
+-- Runs only on an EMPTY database. A database that already has the tables (the live one, or a
+-- loaded backup) is only checked against this file, then marked as having it — see src/db/migrate.js.
+-- Never edit this file: every later change is a new file in this folder.
 
 CREATE TABLE users (
   id            SERIAL PRIMARY KEY,
@@ -36,8 +40,9 @@ CREATE TABLE items (
   is_hidden         BOOLEAN NOT NULL DEFAULT false, -- admin "deleted" it: gone from every list, kept on past reports
   multi_unit        BOOLEAN NOT NULL DEFAULT false, -- reporter says how many (e.g. rings) and describes each; one report per unit
   max_units         INTEGER NOT NULL DEFAULT 5,
-  units_prompt      TEXT,
-  units_extras      TEXT[] NOT NULL DEFAULT '{}',   -- answers besides the numbers, e.g. "יותר מ-5", "לא ידוע" (one description)                           -- the "how many?" question wording, set by the admin per item (no default)
+  units_prompt      TEXT,                           -- the "how many?" question wording, set by the admin per item (no default)
+  units_hint        TEXT,                           -- the note shown above the units' descriptions
+  units_extras      TEXT[] NOT NULL DEFAULT '{}',   -- answers besides the numbers, e.g. "יותר מ-5", "לא ידוע" (one description)
   is_other_placeholder BOOLEAN NOT NULL DEFAULT false -- the generic "אחר" item; picking it requires free text and queues the report for admin review
 );
 
@@ -54,12 +59,18 @@ CREATE TABLE item_containers (
 CREATE TABLE attributes (
   id         SERIAL PRIMARY KEY,
   name       TEXT NOT NULL,  -- not unique: e.g. many items each have their own "צבע"
-  input_type TEXT NOT NULL DEFAULT 'single' CHECK (input_type IN ('single','multi','text','number','boolean')),
+  input_type TEXT NOT NULL DEFAULT 'single' CHECK (input_type IN ('single','multi','text','number','boolean','date')),
   scope      TEXT NOT NULL DEFAULT 'item' CHECK (scope IN ('item','universal')),
   max_select INTEGER NOT NULL DEFAULT 2, -- how many answers a 'multi' question allows
-  is_city    BOOLEAN NOT NULL DEFAULT false,
+  is_city    BOOLEAN NOT NULL DEFAULT false, -- a city question, whatever its wording (city list, up to max_select cities, rep's city search)
   sort_alpha BOOLEAN NOT NULL DEFAULT false, -- answers in א-ב order (pinned answers aside)
-  other_position TEXT NOT NULL DEFAULT 'end' CHECK (other_position IN ('end','start','sorted')), -- the automatic "אחר" when sorting -- the city question, whatever its wording (city list, up to 3 cities, rep's city search)
+  other_position TEXT NOT NULL DEFAULT 'end' CHECK (other_position IN ('end','start','sorted')), -- the automatic "אחר" when sorting
+  -- follow-up question: asked only when the answer parent_value_id is picked (foreign key added below)
+  parent_value_id      INTEGER,
+  followup_order       INTEGER NOT NULL DEFAULT 0,
+  followup_required    BOOLEAN NOT NULL DEFAULT false,
+  followup_allow_other BOOLEAN NOT NULL DEFAULT true,
+  followup_weight      INTEGER NOT NULL DEFAULT 5,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -71,9 +82,13 @@ CREATE TABLE attribute_values (
   hidden       BOOLEAN NOT NULL DEFAULT false, -- used by past reports, so hidden instead of deleted
   detail_kind  TEXT,  -- picking this answer opens a follow-up: 'text' or 'letters_or_text'
   detail_prompt TEXT, -- the follow-up's question, e.g. "מה השם?"
+  detail_required BOOLEAN NOT NULL DEFAULT true, -- the follow-up must be filled in
   pin          TEXT CHECK (pin IN ('start','end')), -- kept at the start/end when the question sorts א-ב
   UNIQUE (attribute_id, value)
 );
+
+ALTER TABLE attributes ADD CONSTRAINT attributes_parent_value_id_fkey
+  FOREIGN KEY (parent_value_id) REFERENCES attribute_values(id) ON DELETE CASCADE;
 
 -- which attributes apply to which item, in what order, with what matching weight
 CREATE TABLE item_attributes (
@@ -94,7 +109,7 @@ CREATE TABLE universal_attributes (
   weight        INTEGER NOT NULL DEFAULT 10,
   required      BOOLEAN NOT NULL DEFAULT false,
   allow_other   BOOLEAN NOT NULL DEFAULT true,
-  show_if_value_id INTEGER, -- old single condition, replaced by conditions
+  show_if_value_id INTEGER REFERENCES attribute_values(id) ON DELETE SET NULL, -- old single condition, replaced by conditions
   conditions    JSONB -- show only if… (other base questions) — see src/lib/conditions.js
 );
 
@@ -156,6 +171,40 @@ CREATE TABLE report_nearby_links (
   report_id_b INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
   CHECK (report_id_a < report_id_b),
   PRIMARY KEY (report_id_a, report_id_b)
+);
+
+-- photos attached to a report by the reporter (resized in the browser), up to 2 per report
+CREATE TABLE report_photos (
+  id         SERIAL PRIMARY KEY,
+  report_id  INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  mime       TEXT NOT NULL,
+  data       BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- the "פרטי קשר" section, admin-defined. The original four fields fill their column in reports
+-- (column_name); fields added later keep their answers in report_contact_values.
+CREATE TABLE contact_fields (
+  id            SERIAL PRIMARY KEY,
+  column_name   TEXT UNIQUE,
+  label         TEXT NOT NULL,
+  field_type    TEXT NOT NULL DEFAULT 'text' CHECK (field_type IN ('text','tel','email')),
+  required      BOOLEAN NOT NULL DEFAULT false,
+  active        BOOLEAN NOT NULL DEFAULT true, -- "deleted" fields are kept for past reports
+  display_order INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT INTO contact_fields (column_name, label, field_type, display_order) VALUES
+  ('contact_name', 'שם מלא', 'text', 0),
+  ('contact_phone', 'טלפון', 'tel', 1),
+  ('contact_phone2', 'טלפון נוסף', 'tel', 2),
+  ('contact_email', 'אימייל', 'email', 3);
+
+CREATE TABLE report_contact_values (
+  report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  field_id  INTEGER NOT NULL REFERENCES contact_fields(id) ON DELETE CASCADE,
+  value     TEXT NOT NULL,
+  PRIMARY KEY (report_id, field_id)
 );
 
 -- report form's fixed wording changed by the admin; defaults live in client/src/uiTexts.js

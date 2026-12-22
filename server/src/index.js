@@ -1,6 +1,7 @@
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
+const { migrate } = require("./db/migrate");
 
 const catalogRoutes = require("./routes/catalog");
 const reportsRoutes = require("./routes/reports");
@@ -25,4 +26,10 @@ app.use((err, req, res, next) => {
 });
 
 const port = process.env.PORT || 4000;
-app.listen(port, () => console.log(`lostfound API listening on :${port}`));
+// the database is brought up to date first, so the code never runs against an older structure
+migrate()
+  .then(() => app.listen(port, () => console.log(`lostfound API listening on :${port}`)))
+  .catch((e) => {
+    console.error("server not started, database update failed:", e);
+    process.exit(1);
+  });

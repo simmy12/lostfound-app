@@ -1,19 +1,18 @@
+// ERASES the whole database and builds an empty one from server/migrations. Local use only.
 require("dotenv").config();
-const fs = require("fs");
-const path = require("path");
 const pool = require("./pool");
+const { migrate } = require("./migrate");
 
 async function run() {
   const client = await pool.connect();
   try {
     await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    const sql = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
-    await client.query(sql);
-    console.log("schema applied");
   } finally {
     client.release();
-    await pool.end();
   }
+  await migrate();
+  console.log("schema applied");
+  await pool.end();
 }
 
 run().catch((e) => {
