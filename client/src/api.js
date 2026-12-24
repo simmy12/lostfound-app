@@ -116,6 +116,9 @@ export const api = {
   adminDeleteAttribute: (attrId) => req(`/admin/attributes/${attrId}`, { method: "DELETE" }),
 
   adminCategories: () => req("/admin/categories"),
+  adminReorderCategories: (ids) => req("/admin/categories-order", { method: "PUT", body: JSON.stringify({ ids }) }),
+  adminReorderSubcategories: (ids) => req("/admin/subcategories-order", { method: "PUT", body: JSON.stringify({ ids }) }),
+  adminReorderItems: (ids) => req("/admin/items-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   adminMoveItemCategory: (itemId, subId) =>
     req(`/admin/items/${itemId}/category`, { method: "PUT", body: JSON.stringify({ sub_id: subId }) }),
   adminAddSubcategory: (mainId, name) =>

@@ -15,10 +15,10 @@ function parseId(req, res, name = "id") {
 }
 
 // Full category tree: main -> sub -> items
-// "אחר" always sorts last, regardless of where it'd otherwise fall alphabetically
+// everything comes in the order the admin set
 router.get("/categories", asyncHandler(async (req, res) => {
-  const mains = await pool.query("SELECT id, name FROM categories_main ORDER BY (name = 'אחר'), name");
-  const subs = await pool.query("SELECT id, main_id, name FROM categories_sub ORDER BY (name = 'אחר'), name");
+  const mains = await pool.query("SELECT id, name FROM categories_main ORDER BY display_order, (name = 'אחר'), name");
+  const subs = await pool.query("SELECT id, main_id, name FROM categories_sub ORDER BY display_order, (name = 'אחר'), name");
   const tree = mains.rows.map((m) => ({
     ...m,
     subs: subs.rows.filter((s) => s.main_id === m.id).map((s) => ({ id: s.id, name: s.name })),
@@ -29,7 +29,7 @@ router.get("/categories", asyncHandler(async (req, res) => {
 router.get("/subs/:subId/items", asyncHandler(async (req, res) => {
   const subId = parseId(req, res, "subId");
   if (subId == null) return;
-  const r = await pool.query("SELECT id, name FROM items WHERE sub_id = $1 AND NOT is_hidden ORDER BY (name = 'אחר'), name", [subId]);
+  const r = await pool.query("SELECT id, name FROM items WHERE sub_id = $1 AND NOT is_hidden ORDER BY display_order, (name = 'אחר'), name", [subId]);
   res.json(r.rows);
 }));
 

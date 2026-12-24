@@ -685,6 +685,79 @@ function CategoryEditor({ item, categories, onMoved }) {
   );
 }
 
+// One sortable list: drag by the handle, or the arrows. inside(row) returns what a row opens to
+// (null = nothing to open).
+function OrderList({ rows, group, onReorder, inside = () => null }) {
+  const { shown, startDrag, dragId } = usePointerSort(rows, group, onReorder);
+  const [openId, setOpenId] = useState(null);
+  function step(i, by) {
+    const next = [...rows];
+    next.splice(i + by, 0, next.splice(i, 1)[0]);
+    onReorder(next);
+  }
+  return shown.map((r, i) => {
+    const content = inside(r);
+    const open = !!content && openId === r.id;
+    return (
+      <div key={r.id}>
+        <div className={"adm-order-row" + (dragId === r.id ? " dragging" : "")} data-sort-group={group} data-sort-id={r.id}>
+          <span className="drag-handle" title="גרירה לשינוי הסדר" onPointerDown={(e) => startDrag(e, r)}>⠿</span>
+          {content ? (
+            <button type="button" className="adm-order-name" aria-expanded={open} onClick={() => setOpenId(open ? null : r.id)}>
+              <span className={"adm-chev" + (open ? " open" : "")}>‹</span>
+              <span>{r.name}</span>
+            </button>
+          ) : <span className="adm-order-name">{r.name}</span>}
+          <button type="button" className="adm-order-btn" aria-label={`להעלות את ${r.name}`} title="להעלות" disabled={i === 0} onClick={() => step(i, -1)}>↑</button>
+          <button type="button" className="adm-order-btn" aria-label={`להוריד את ${r.name}`} title="להוריד" disabled={i === shown.length - 1} onClick={() => step(i, 1)}>↓</button>
+        </div>
+        {open && <div className="adm-order-in">{content}</div>}
+      </div>
+    );
+  });
+}
+
+// The admin's own order: categories, the sub-categories in each, and the items in those. A level with
+// just one row is skipped. Saved on every move.
+function CategoryOrderPanel({ categories, setCategories, items, setItems, reload }) {
+  const saving = useRef(Promise.resolve()); // one save at a time, so quick moves are stored in the order they were made
+
+  function save(send) {
+    saving.current = saving.current.then(send).catch(async () => {
+      window.alert("שמירת הסדר נכשלה, נסו שוב.");
+      await reload().catch(() => {});
+    });
+  }
+  function saveMains(next) {
+    setCategories(next);
+    save(() => api.adminReorderCategories(next.map((m) => m.id)));
+  }
+  function saveSubs(main, subs) {
+    setCategories(categories.map((m) => (m.id === main.id ? { ...m, subs } : m)));
+    save(() => api.adminReorderSubcategories(subs.map((s) => s.id)));
+  }
+  function saveItems(sub, next) {
+    const queue = [...next];
+    setItems((prev) => prev.map((it) => (it.sub_id === sub.id && !it.is_hidden ? queue.shift() : it)));
+    save(() => api.adminReorderItems(next.map((it) => it.id)));
+  }
+
+  const itemsOf = (s) => {
+    const rows = items.filter((it) => it.sub_id === s.id && !it.is_hidden);
+    return rows.length > 1 ? <OrderList rows={rows} group={"order-items-" + s.id} onReorder={(next) => saveItems(s, next)} /> : null;
+  };
+  const insideMain = (m) =>
+    m.subs.length > 1 ? <OrderList rows={m.subs} group={"order-subs-" + m.id} onReorder={(subs) => saveSubs(m, subs)} inside={itemsOf} />
+      : m.subs.length ? itemsOf(m.subs[0]) : null;
+
+  return (
+    <div className="adm-tree">
+      <p className="muted" style={{ margin: "0 0 6px" }}>גררו את ⠿ או לחצו על החיצים. לחיצה על שם פותחת את מה שבתוכו. הסדר נשמר מיד, וכך יופיע גם בטופס הדיווח.</p>
+      <OrderList rows={categories} group="order-mains" onReorder={saveMains} inside={insideMain} />
+    </div>
+  );
+}
+
 // Copy questions from another item onto this one — everything comes along (answers and their
 // order, follow-ups, type, max picks, required, "אחר", weight). Pick the item, untick what isn't wanted.
 function CopyQuestionsPanel({ item, items, onDone }) {
@@ -1603,6 +1676,7 @@ export default function Admin() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false); // false | true (contact fields) | "texts" (fixed texts)
   const [tab, setTab] = useState("items"); // the top menu
+  const [ordering, setOrdering] = useState(false); // the side list shows the categories for reordering
   const [openMains, setOpenMains] = useState(new Set()); // main categories opened in the side list
 
   function loadItems() { return api.adminListItems().then((r) => { setItems(r); setItemsLoaded(true); }); }
@@ -1847,16 +1921,18 @@ export default function Admin() {
     { id: "reports", label: "דיווחים שהתקבלו" },
     { id: "settings", label: "הגדרות וגיבוי" },
   ];
-  // the side list: main category → sub-category → items; a search opens every group
+  // the side list: main category → its items, in the admin's order; a search opens every group
   const tree = [];
   for (const it of filteredItems) {
     let main = tree.find((m) => m.name === it.main_name);
-    if (!main) tree.push((main = { name: it.main_name, subs: [], count: 0 }));
-    let sub = main.subs.find((s) => s.name === it.sub_name);
-    if (!sub) main.subs.push((sub = { name: it.sub_name, items: [] }));
-    sub.items.push(it);
-    main.count++;
+    if (!main) tree.push((main = { name: it.main_name, items: [] }));
+    main.items.push(it);
   }
+  const place = new Map(); // categories hold the newest order, also right after a move
+  categories.forEach((m, i) => { place.set(m.name, i); m.subs.forEach((s, j) => place.set(s.id, j)); });
+  const byPlace = (key) => (a, b) => (place.get(key(a)) ?? 0) - (place.get(key(b)) ?? 0);
+  tree.sort(byPlace((m) => m.name));
+  tree.forEach((m) => m.items.sort(byPlace((it) => it.sub_id)));
   const mainOpen = (name) => !!q || openMains.has(name) || selectedItem?.main_name === name;
   const toggleMain = (name) => setOpenMains((prev) => { const n = new Set(prev); n.has(name) ? n.delete(name) : n.add(name); return n; });
   const openTab = (id) => { setTab(id); setBulkOpen(false); };
@@ -1878,26 +1954,30 @@ export default function Admin() {
           </div>
           <aside className="adm-side">
             <div className="adm-side-head"><b>פריטים</b><span className="muted">{visibleItems.length} פריטים</span></div>
-            <input type="text" placeholder="חיפוש פריט..." value={search} onChange={(e) => setSearch(e.target.value)} />
-            <div className="adm-tree">
+            <button className={"btn btn-sm" + (ordering ? " btn-pr" : "")} onClick={() => setOrdering(!ordering)} disabled={!categories.length}>
+              {ordering ? "סיום הסידור" : "שינוי הסדר"}
+            </button>
+            {ordering && (
+              <CategoryOrderPanel
+                categories={categories} setCategories={setCategories} items={items} setItems={setItems}
+                reload={() => Promise.all([loadItems(), api.adminCategories().then(setCategories)])}
+              />
+            )}
+            {!ordering && <input type="text" placeholder="חיפוש פריט..." value={search} onChange={(e) => setSearch(e.target.value)} />}
+            {!ordering && <div className="adm-tree">
               {tree.map((m) => (
                 <div key={m.name}>
                   <button className="adm-cat" onClick={() => toggleMain(m.name)}>
                     <span className={"adm-chev" + (mainOpen(m.name) ? " open" : "")}>‹</span>
                     <span>{m.name}</span>
-                    <span className="adm-count">{m.count}</span>
+                    <span className="adm-count">{m.items.length}</span>
                   </button>
                   {mainOpen(m.name) && (
                     <div className="adm-kids">
-                      {m.subs.map((s) => (
-                        <div key={s.name}>
-                          {(m.subs.length > 1 || s.name !== m.name) && <div className="adm-sub">{s.name}</div>}
-                          {s.items.map((it) => (
-                            <button key={it.id} className={"adm-kid" + (selectedItem?.id === it.id ? " on" : "")} onClick={() => selectItem(it)}>
-                              {it.name}
-                            </button>
-                          ))}
-                        </div>
+                      {m.items.map((it) => (
+                        <button key={it.id} title={it.sub_name} className={"adm-kid" + (selectedItem?.id === it.id ? " on" : "")} onClick={() => selectItem(it)}>
+                          {it.name}
+                        </button>
                       ))}
                     </div>
                   )}
@@ -1905,7 +1985,7 @@ export default function Admin() {
               ))}
               {!itemsLoaded && <div className="loading"><span className="spinner" /> טוען פריטים...</div>}
               {itemsLoaded && !tree.length && <p className="muted" style={{ padding: 8 }}>לא נמצאו פריטים.</p>}
-            </div>
+            </div>}
             {!showNewItemForm && <button className="admin-add-btn" onClick={() => setShowNewItemForm(true)}>+ פריט חדש</button>}
             {showNewItemForm && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

@@ -620,7 +620,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
             i.is_hidden, i.multi_unit, i.max_units, i.units_prompt, i.units_hint, i.units_extras,
             cs.name AS sub_name, cm.id AS main_id, cm.name AS main_name
      FROM items i JOIN categories_sub cs ON cs.id = i.sub_id JOIN categories_main cm ON cm.id = cs.main_id
-     ORDER BY (cm.name = 'אחר'), cm.name, (cs.name = 'אחר'), cs.name, (i.name = 'אחר'), i.name`
+     ORDER BY cm.display_order, (cm.name = 'אחר'), cm.name, cs.display_order, (cs.name = 'אחר'), cs.name, i.display_order, (i.name = 'אחר'), i.name`
   );
   res.json(r.rows);
 }));
@@ -648,43 +648,88 @@ router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
 // ---- category management ----
 
 router.get("/admin/categories", asyncHandler(async (req, res) => {
-  const mains = await pool.query(`SELECT id, name FROM categories_main ORDER BY (name = 'אחר'), name`);
-  const subs = await pool.query(`SELECT id, main_id, name FROM categories_sub ORDER BY (name = 'אחר'), name`);
+  const mains = await pool.query(`SELECT id, name FROM categories_main ORDER BY display_order, (name = 'אחר'), name`);
+  const subs = await pool.query(`SELECT id, main_id, name FROM categories_sub ORDER BY display_order, (name = 'אחר'), name`);
   res.json(mains.rows.map((m) => ({ ...m, subs: subs.rows.filter((s) => s.main_id === m.id) })));
 }));
+
+// the order of the main categories, of the sub-categories inside one and of the items inside those —
+// both here and in the report form
+async function saveOrder(table, ids) {
+  await pool.query(
+    `UPDATE ${table} t SET display_order = o.pos
+     FROM unnest($1::int[]) WITH ORDINALITY AS o(id, pos) WHERE t.id = o.id`,
+    [ids]
+  );
+}
+for (const [path, table] of [["categories", "categories_main"], ["subcategories", "categories_sub"], ["items", "items"]]) {
+  router.put(`/admin/${path}-order`, asyncHandler(async (req, res) => {
+    if (!Array.isArray(req.body.ids)) return res.status(400).json({ error: "ids is required" });
+    await saveOrder(table, req.body.ids);
+    res.json({ ok: true });
+  }));
+}
+
+// the place for a row joining a list: the end, or just before a closing "אחר..." (which moves down one)
+async function placeAtEnd(db, table, parentId) {
+  const parent = table === "items" ? "sub_id" : "main_id";
+  const last = (await db.query(
+    `SELECT id, name, display_order FROM ${table} WHERE ${parent} = $1 ORDER BY display_order DESC, id DESC LIMIT 1`,
+    [parentId]
+  )).rows[0];
+  if (!last) return 1;
+  if (!last.name.startsWith("אחר")) return last.display_order + 1;
+  await db.query(`UPDATE ${table} SET display_order = display_order + 1 WHERE id = $1`, [last.id]);
+  return last.display_order;
+}
 
 // move an item to a different (existing) sub-category
 router.put("/admin/items/:id/category", asyncHandler(async (req, res) => {
   const { sub_id } = req.body;
   if (!sub_id) return res.status(400).json({ error: "sub_id is required" });
-  const r = await pool.query(`UPDATE items SET sub_id = $1 WHERE id = $2 RETURNING id`, [sub_id, req.params.id]);
-  if (!r.rows.length) return res.status(404).json({ error: "not found" });
+  const found = await inTransaction(async (db) => {
+    const it = (await db.query(`SELECT sub_id FROM items WHERE id = $1`, [req.params.id])).rows[0];
+    if (it && it.sub_id !== Number(sub_id)) {
+      const pos = await placeAtEnd(db, "items", sub_id);
+      await db.query(`UPDATE items SET sub_id = $1, display_order = $2 WHERE id = $3`, [sub_id, pos, req.params.id]);
+    }
+    return !!it;
+  });
+  if (!found) return res.status(404).json({ error: "not found" });
   res.json({ ok: true });
 }));
 
-// add a new sub-category under an existing main category
+// add a new sub-category under an existing main category: at the end, or just before "אחר" when that's last
 router.post("/admin/categories/:mainId/subs", asyncHandler(async (req, res) => {
   const { name } = req.body;
   if (!name) return res.status(400).json({ error: "name is required" });
-  const r = await pool.query(
-    `INSERT INTO categories_sub (main_id, name) VALUES ($1,$2)
-     ON CONFLICT (main_id, name) DO NOTHING RETURNING id`,
-    [req.params.mainId, name]
-  );
-  res.status(201).json(r.rows[0] || {});
+  const created = await inTransaction(async (db) => {
+    const exists = await db.query(`SELECT 1 FROM categories_sub WHERE main_id = $1 AND name = $2`, [req.params.mainId, name]);
+    if (exists.rows.length) return null;
+    const pos = await placeAtEnd(db, "categories_sub", req.params.mainId);
+    const r = await db.query(
+      `INSERT INTO categories_sub (main_id, name, display_order) VALUES ($1,$2,$3)
+       ON CONFLICT (main_id, name) DO NOTHING RETURNING id`,
+      [req.params.mainId, name, pos]
+    );
+    return r.rows[0];
+  });
+  res.status(201).json(created || {});
 }));
 
 // add a brand-new item directly to the catalog, without waiting for a citizen's "אחר" report
 router.post("/admin/items", asyncHandler(async (req, res) => {
   const { sub_id, name, can_be_contained = true, can_have_nearby = true, can_contain_items = false } = req.body;
   if (!sub_id || !name) return res.status(400).json({ error: "sub_id and name are required" });
-  const idR = await pool.query(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM items`);
-  const newItemId = idR.rows[0].id;
-  await pool.query(
-    `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items)
-     VALUES ($1,$2,$3,$4,$5,$6)`,
-    [newItemId, sub_id, name, can_be_contained, can_have_nearby, can_contain_items]
-  );
+  const newItemId = await inTransaction(async (db) => {
+    const { id } = (await db.query(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM items`)).rows[0];
+    await db.query(
+      `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, display_order)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, await placeAtEnd(db, "items", sub_id)]
+    );
+    return id;
+  });
   res.status(201).json({ id: newItemId });
 }));
 
@@ -712,7 +757,12 @@ router.post("/admin/categories/subs/:id/delete", asyncHandler(async (req, res) =
   if (n && !move_to_sub_id) return res.status(409).json({ error: "sub-category has items", count: n });
   if (n && Number(move_to_sub_id) === Number(req.params.id)) return res.status(400).json({ error: "cannot move items into the deleted sub-category" });
   await inTransaction(async (db) => {
-    if (n) await db.query(`UPDATE items SET sub_id = $1 WHERE sub_id = $2`, [move_to_sub_id, req.params.id]);
+    // the moved items keep their order, after the ones already there
+    if (n) await db.query(
+      `UPDATE items SET sub_id = $1, display_order = display_order + (SELECT COALESCE(MAX(display_order), 0) FROM items WHERE sub_id = $1)
+       WHERE sub_id = $2`,
+      [move_to_sub_id, req.params.id]
+    );
     await db.query(`DELETE FROM categories_sub WHERE id = $1`, [req.params.id]);
   });
   res.json({ ok: true, moved: n });
@@ -904,9 +954,9 @@ router.post("/admin/other-items/:reportId/approve", asyncHandler(async (req, res
     const idR = await client.query(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM items`);
     const newItemId = idR.rows[0].id;
     await client.query(
-      `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items)
-       VALUES ($1,$2,$3,true,true,false)`,
-      [newItemId, sub_id, name]
+      `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, display_order)
+       VALUES ($1,$2,$3,true,true,false,$4)`,
+      [newItemId, sub_id, name, await placeAtEnd(client, "items", sub_id)]
     );
     const r = await client.query(`UPDATE reports SET item_id = $1 WHERE id = $2 RETURNING id`, [newItemId, req.params.reportId]);
     if (!r.rows.length) {
