@@ -2,14 +2,12 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const { migrate } = require("./db/migrate");
-const { setUpWorkSite } = require("./lib/workSite");
 
 const catalogRoutes = require("./routes/catalog");
 const reportsRoutes = require("./routes/reports");
 const adminRoutes = require("./routes/admin");
 
 const app = express();
-setUpWorkSite(app); // first: on the work site nothing answers without its password
 // CLIENT_ORIGIN restricts CORS to the deployed client's origin; unset (local dev) allows all.
 app.use(cors(process.env.CLIENT_ORIGIN ? { origin: process.env.CLIENT_ORIGIN } : undefined));
 app.use(express.json({ limit: "8mb" })); // reports may carry up to 2 photos (resized in the browser)
