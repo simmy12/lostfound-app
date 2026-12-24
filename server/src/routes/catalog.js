@@ -1,7 +1,8 @@
 const express = require("express");
 const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
-const { attachValues } = require("../lib/questions");
+const { attachValues, QUESTION_COLUMNS } = require("../lib/questions");
+const { searchItems } = require("../lib/itemSearch");
 
 const router = express.Router();
 
@@ -33,20 +34,17 @@ router.get("/subs/:subId/items", asyncHandler(async (req, res) => {
   res.json(r.rows);
 }));
 
-// free-text search across the whole item catalog (not scoped to a category) — powers the
+// free-text search across the whole item catalog, by name or by one of its other names — powers the
 // "חיפוש חופשי" alternative to the category/sub/item pickers.
 router.get("/items/search", asyncHandler(async (req, res) => {
   const q = (req.query.q || "").trim();
   if (!q) return res.json([]);
   const r = await pool.query(
-    `SELECT i.id, i.name, cs.name AS sub_name, cm.name AS main_name
+    `SELECT i.id, i.name, i.aliases, cs.name AS sub_name, cm.name AS main_name
      FROM items i JOIN categories_sub cs ON cs.id = i.sub_id JOIN categories_main cm ON cm.id = cs.main_id
-     WHERE i.name ILIKE $1 AND NOT i.is_hidden
-     ORDER BY (i.name = 'אחר'), i.name
-     LIMIT 20`,
-    [`%${q}%`]
+     WHERE NOT i.is_hidden ORDER BY i.name, i.id`
   );
-  res.json(r.rows);
+  res.json(searchItems(r.rows, q));
 }));
 
 // the "בתוך מה היה?" options for one item — its own list, set by the admin per item (hidden
@@ -66,7 +64,7 @@ router.get("/items/:itemId", asyncHandler(async (req, res) => {
   const itemId = parseId(req, res, "itemId");
   if (itemId == null) return;
   const r = await pool.query(
-    "SELECT id, name, can_be_contained, can_have_nearby, can_contain_items, is_other_placeholder, multi_unit, max_units, units_prompt, units_hint, units_extras FROM items WHERE id = $1",
+    "SELECT id, name, can_be_contained, can_have_nearby, can_contain_items, is_other_placeholder, multi_unit, max_units, units_prompt, units_hint, units_extras, ask_id, contents_max, nearby_max FROM items WHERE id = $1",
     [itemId]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
@@ -78,7 +76,7 @@ router.get("/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const itemId = parseId(req, res, "itemId");
   if (itemId == null) return;
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
+    `SELECT ${QUESTION_COLUMNS}, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [itemId]
@@ -88,7 +86,7 @@ router.get("/items/:itemId/attributes", asyncHandler(async (req, res) => {
 
 // the "פרטי קשר" fields of the report form, as the admin set them up
 router.get("/contact-fields", asyncHandler(async (req, res) => {
-  const r = await pool.query(`SELECT id, column_name, label, field_type, required FROM contact_fields WHERE active ORDER BY display_order, id`);
+  const r = await pool.query(`SELECT id, column_name, label, field_type, required, options FROM contact_fields WHERE active ORDER BY display_order, id`);
   res.json(r.rows);
 }));
 
@@ -98,10 +96,16 @@ router.get("/ui-texts", asyncHandler(async (req, res) => {
   res.json(Object.fromEntries(r.rows.map((x) => [x.key, x.value])));
 }));
 
+// the form's settings the admin changed: { key: value }; defaults live in the client (settings.js)
+router.get("/settings", asyncHandler(async (req, res) => {
+  const r = await pool.query(`SELECT key, value FROM settings`);
+  res.json(Object.fromEntries(r.rows.map((x) => [x.key, x.value])));
+}));
+
 // universal attributes shown on every report (location/date step)
 router.get("/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.conditions
+    `SELECT ${QUESTION_COLUMNS}, ua.display_order, ua.weight, ua.required, ua.allow_other, ua.conditions
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );

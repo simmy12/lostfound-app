@@ -1,5 +1,5 @@
 // Loads the answer list of each question — and, under each answer, its follow-up questions (asked
-// only when that answer is picked, one level deep) with their own answer lists. Shared by the
+// only when that answer is picked, to any depth) with their own answer lists. Shared by the
 // public catalog endpoints and the admin editor so both see the same shape:
 //   question.values = [{ id, value, pin, detail_kind, detail_prompt, followups: [question...] }]
 // A follow-up question carries required / allow_other / weight from its own followup_* columns.
@@ -32,19 +32,23 @@ async function valuesOf(db, attrIds) {
   return [...byAttr.values()].flatMap(ordered);
 }
 
+// the columns every endpoint returns for a question (attributes joined as "a")
+const QUESTION_COLUMNS = `a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position,
+  a.hint, a.is_dropdown, a.is_busline, a.line_of`;
+
 async function attachValues(db, attrs) {
+  if (!attrs.length) return [];
   const values = await valuesOf(db, attrs.map((a) => a.id));
   const fuR = values.length
     ? await db.query(
-        `SELECT id, name, input_type, max_select, is_city, sort_alpha, other_position, parent_value_id,
-                followup_required AS required, followup_allow_other AS allow_other, followup_weight AS weight
-         FROM attributes WHERE parent_value_id = ANY($1::int[]) ORDER BY followup_order, id`,
+        `SELECT ${QUESTION_COLUMNS}, a.parent_value_id, a.followup_order,
+                a.followup_required AS required, a.followup_allow_other AS allow_other, a.followup_weight AS weight
+         FROM attributes a WHERE a.parent_value_id = ANY($1::int[]) ORDER BY a.followup_order, a.id`,
         [values.map((v) => v.id)]
       )
     : { rows: [] };
-  const fuValues = await valuesOf(db, fuR.rows.map((f) => f.id));
+  const followups = await attachValues(db, fuR.rows); // a follow-up's answers may have follow-ups too
   const shape = (v) => ({ id: v.id, value: v.value, pin: v.pin, detail_kind: v.detail_kind, detail_prompt: v.detail_prompt, detail_required: v.detail_required });
-  const followups = fuR.rows.map((f) => ({ ...f, values: fuValues.filter((v) => v.attribute_id === f.id).map(shape) }));
   return attrs.map((a) => ({
     ...a,
     values: values
@@ -53,4 +57,4 @@ async function attachValues(db, attrs) {
   }));
 }
 
-module.exports = { attachValues };
+module.exports = { attachValues, QUESTION_COLUMNS };

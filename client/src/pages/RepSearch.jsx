@@ -74,6 +74,7 @@ function ReportDetail({ r }) {
           <span>{answerText(a) || "—"}</span>
         </div>
       ))}
+      {r.id_text && <div className="sum-row"><span className="sum-k">פרט מזהה</span><span>{r.id_text}</span></div>}
       {(r.free_text || r.note) && (
         <div className="sum-row">
           <span className="sum-k">תיאור נוסף/הערה</span>

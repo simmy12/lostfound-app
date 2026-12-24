@@ -17,11 +17,12 @@ export const api = {
   getItems: (subId) => req(`/subs/${subId}/items`),
   getItem: (itemId) => req(`/items/${itemId}`),
   searchItems: (q) => req(`/items/search?q=${encodeURIComponent(q)}`),
-  getItemContainers: (itemId) => req(`/items/${itemId}/containers`),
   getItemAttributes: (itemId) => req(`/items/${itemId}/attributes`),
   getUniversalAttributes: () => req("/universal-attributes"),
   getContactFields: () => req("/contact-fields"),
   getUiTexts: () => req("/ui-texts"),
+  getSettings: () => req("/settings"),
+  adminSetSetting: (key, value) => req(`/admin/settings/${key}`, { method: "PUT", body: JSON.stringify({ value }) }),
   // the whole backup file as a blob; throws with the status code in the message
   adminBackup: async (password) => {
     const res = await fetch(BASE + "/admin/backup", {
@@ -76,9 +77,6 @@ export const api = {
   adminRenameValue: (valueId, value) =>
     req(`/admin/attribute-values/${valueId}`, { method: "PUT", body: JSON.stringify({ value }) }),
   adminRenameItem: (itemId, name) => req(`/admin/items/${itemId}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
-  adminItemContainers: (itemId) => req(`/admin/items/${itemId}/containers`),
-  adminSetItemContainers: (itemId, itemIds) =>
-    req(`/admin/items/${itemId}/containers`, { method: "PUT", body: JSON.stringify({ item_ids: itemIds }) }),
   adminDeleteValues: (ids) => req("/admin/attribute-values/delete", { method: "POST", body: JSON.stringify({ ids }) }),
   adminSetValueDetail: (valueId, detailKind, detailPrompt, detailRequired = true) =>
     req(`/admin/attribute-values/${valueId}/detail`, { method: "PUT", body: JSON.stringify({ detail_kind: detailKind, detail_prompt: detailPrompt, detail_required: detailRequired }) }),
@@ -86,8 +84,6 @@ export const api = {
     req(`/admin/universal-attributes/${attrId}/conditions`, { method: "PUT", body: JSON.stringify({ conditions }) }),
   adminSetItemConditions: (itemId, attrId, conditions) =>
     req(`/admin/item-attributes/${itemId}/${attrId}/conditions`, { method: "PUT", body: JSON.stringify({ conditions }) }),
-  adminSetUniversalCondition: (attrId, valueId) =>
-    req(`/admin/universal-attributes/${attrId}`, { method: "PUT", body: JSON.stringify({ show_if_value_id: valueId || null }) }),
   adminCopyQuestions: (itemId, fromItemId, attributeIds) =>
     req(`/admin/items/${itemId}/copy-questions`, { method: "POST", body: JSON.stringify({ from_item_id: fromItemId, attribute_ids: attributeIds }) }),
   adminReorderQuestions: (itemId, attributeIds) =>
@@ -97,9 +93,11 @@ export const api = {
     req(`/admin/categories/subs/${subId}/delete`, { method: "POST", body: JSON.stringify({ move_to_sub_id: moveToSubId }) }),
   adminAddFollowup: (valueId, payload) => req(`/admin/attribute-values/${valueId}/followups`, { method: "POST", body: JSON.stringify(payload) }),
   adminSetFollowupSettings: (attrId, settings) => req(`/admin/attributes/${attrId}/followup-settings`, { method: "PUT", body: JSON.stringify(settings) }),
+  adminReorderFollowups: (attributeIds) => req("/admin/followups-order", { method: "PUT", body: JSON.stringify({ attribute_ids: attributeIds }) }),
+  adminSetQuestionDetails: (attrId, patch) => req(`/admin/attributes/${attrId}/details`, { method: "PUT", body: JSON.stringify(patch) }),
   adminReorderUniversal: (attributeIds) => req("/admin/universal-attributes-order", { method: "PUT", body: JSON.stringify({ attribute_ids: attributeIds }) }),
   adminContactFields: () => req("/admin/contact-fields"),
-  adminAddContactField: (label, fieldType) => req("/admin/contact-fields", { method: "POST", body: JSON.stringify({ label, field_type: fieldType }) }),
+  adminAddContactField: (field) => req("/admin/contact-fields", { method: "POST", body: JSON.stringify(field) }),
   adminUpdateContactField: (id, patch) => req(`/admin/contact-fields/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
   adminReorderContactFields: (ids) => req("/admin/contact-fields-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   adminCopyValues: (attrId, fromAttrId) =>
@@ -116,6 +114,10 @@ export const api = {
   adminDeleteAttribute: (attrId) => req(`/admin/attributes/${attrId}`, { method: "DELETE" }),
 
   adminCategories: () => req("/admin/categories"),
+  adminAddCategory: (name) => req("/admin/categories", { method: "POST", body: JSON.stringify({ name }) }),
+  adminRenameCategory: (id, name) => req(`/admin/categories/${id}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
+  adminDeleteCategory: (id) => req(`/admin/categories/${id}/delete`, { method: "POST" }),
+  adminRenameSubcategory: (id, name) => req(`/admin/subcategories/${id}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
   adminReorderCategories: (ids) => req("/admin/categories-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   adminReorderSubcategories: (ids) => req("/admin/subcategories-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   adminReorderItems: (ids) => req("/admin/items-order", { method: "PUT", body: JSON.stringify({ ids }) }),
@@ -123,6 +125,7 @@ export const api = {
     req(`/admin/items/${itemId}/category`, { method: "PUT", body: JSON.stringify({ sub_id: subId }) }),
   adminAddSubcategory: (mainId, name) =>
     req(`/admin/categories/${mainId}/subs`, { method: "POST", body: JSON.stringify({ name }) }),
+  adminSetItemAliases: (itemId, aliases) => req(`/admin/items/${itemId}/aliases`, { method: "PUT", body: JSON.stringify({ aliases }) }),
   adminSetItemFlags: (itemId, flags) =>
     req(`/admin/items/${itemId}/flags`, { method: "PUT", body: JSON.stringify(flags) }),
   adminCreateItem: (payload) => req("/admin/items", { method: "POST", body: JSON.stringify(payload) }),

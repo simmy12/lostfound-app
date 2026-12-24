@@ -4,9 +4,9 @@ const asyncHandler = require("../lib/asyncHandler");
 
 const router = express.Router();
 
-const MAX_LINKED = 4;
-const MAX_CONTENTS = 5;
-const MAX_PHOTOS = 2; // "what was inside it?" allows one more than the other linked lists
+const MAX_INSIDE_OTHERS = 4; // other items in the same bag: 5 together with the reported one
+const MAX_LAYERS = 3; // a wallet in a bag in a suitcase
+const MAX_PHOTOS = 2;
 
 function parseId(req, res, name = "id") {
   const id = Number(req.params[name]);
@@ -22,11 +22,13 @@ function parseId(req, res, name = "id") {
 // { type, item_id, free_text, contact_name, contact_phone, contact_phone2, contact_email,
 //   item_answers: [{attribute_id, value_id?|free_text?}, ...],   // this item's own questions
 //   universal_answers: [...],                                    // location/date, main report only
-//   contents:  [{ item_id, item_answers }, ...],   // up to 4 — "what was inside" (this item is a container)
-//   container: { item_id, item_answers, contents? } | null,   // "what was it inside" (this item was
-//     // inside something) — container.contents (up to 3) are other items found in that same
-//     // container besides the main item, since it already fills one of the container's 4 slots
-//   nearby:    [{ item_id, item_answers }, ...],   // up to 4 — items found/lost nearby
+//   contents:  [{ item_id, item_answers }, ...],   // "what was inside" (this item is a container), up to the item's contents_max
+//   container: { item_id, item_answers, contents?, container? } | null,   // "what was it inside".
+//     // container.contents: up to 4 more items that were in it; container.container: what the
+//     // container itself was inside, up to 3 layers
+//   nearby:    [{ item_id, item_answers }, ...],   // items found/lost nearby, up to the item's nearby_max
+//   // a linked item that isn't in the catalog: { item_text } instead of item_id
+//   id_text:   what was written on the item (name, phone...), or null
 //   units:     [item_answers, ...],
 //   photos:    [{ mime, data }] — up to 2, base64 (resized in the browser), main report only
 //   contact_values: { [contact_field_id]: text } — admin-added "פרטי קשר" fields
@@ -55,13 +57,14 @@ router.post("/reports", asyncHandler(async (req, res) => {
     photos = [],
     contact_values = {},
     units_label = null,
+    id_text = null,
   } = req.body;
 
   if (!["lost", "found"].includes(type) || !item_id) {
     return res.status(400).json({ error: "type and item_id are required" });
   }
 
-  const itemR = await pool.query(`SELECT is_other_placeholder, multi_unit, max_units FROM items WHERE id = $1`, [item_id]);
+  const itemR = await pool.query(`SELECT is_other_placeholder, multi_unit, max_units, contents_max, nearby_max FROM items WHERE id = $1`, [item_id]);
   if (!itemR.rows.length) return res.status(400).json({ error: "unknown item_id" });
   if (itemR.rows[0].is_other_placeholder && !(other_item_text || "").trim()) {
     return res.status(400).json({ error: "other_item_text is required when item_id is the generic \"אחר\" item" });
@@ -90,7 +93,22 @@ router.post("/reports", asyncHandler(async (req, res) => {
       return reportId;
     }
 
+    // an item linked to the report: from the catalog, or in the reporter's own words. Those are kept
+    // under the generic "אחר" item, where the admin reviews them
+    async function insertLinked(c) {
+      if (c.item_id) return insertReport(c.item_id, c.item_answers || []);
+      const text = String(c.item_text || "").trim();
+      const other = (await client.query(`SELECT id FROM items WHERE is_other_placeholder ORDER BY id LIMIT 1`)).rows[0];
+      if (!text || !other) throw new Error("a linked item needs item_id or item_text");
+      return insertReport(other.id, [], text);
+    }
+    const linkInside = (containerId, contentId) => client.query(
+      `INSERT INTO report_container_links (container_report_id, content_report_id) VALUES ($1,$2)`,
+      [containerId, contentId]
+    );
+
     const mainReportId = await insertReport(item_id, item_answers, other_item_text);
+    if (String(id_text || "").trim()) await client.query(`UPDATE reports SET id_text = $1 WHERE id = $2`, [String(id_text).trim(), mainReportId]);
     // a non-number "how many?" answer, kept only if it's one the admin offers for this item
     if (units_label) {
       await client.query(
@@ -112,38 +130,23 @@ router.post("/reports", asyncHandler(async (req, res) => {
       );
     }
 
-    for (const c of contents.slice(0, MAX_CONTENTS)) {
-      const contentReportId = await insertReport(c.item_id, c.item_answers || []);
-      await client.query(
-        `INSERT INTO report_container_links (container_report_id, content_report_id) VALUES ($1,$2)`,
-        [mainReportId, contentReportId]
-      );
-    }
+    for (const c of contents.slice(0, itemR.rows[0].contents_max)) await linkInside(mainReportId, await insertLinked(c));
 
-    if (container) {
-      const containerReportId = await insertReport(container.item_id, container.item_answers || []);
-      await client.query(
-        `INSERT INTO report_container_links (container_report_id, content_report_id) VALUES ($1,$2)`,
-        [containerReportId, mainReportId]
-      );
-      // other items found in that same container (besides the original item), up to 3 —
-      // the container's total capacity is still 4, one slot already used by the main item
-      for (const c of (container.contents || []).slice(0, MAX_LINKED - 1)) {
-        const extraContentReportId = await insertReport(c.item_id, c.item_answers || []);
-        await client.query(
-          `INSERT INTO report_container_links (container_report_id, content_report_id) VALUES ($1,$2)`,
-          [containerReportId, extraContentReportId]
-        );
-      }
+    let insideId = mainReportId;
+    for (let c = container, layer = 0; c && layer < MAX_LAYERS; c = c.container, layer++) {
+      const containerReportId = await insertLinked(c);
+      await linkInside(containerReportId, insideId);
+      for (const x of (c.contents || []).slice(0, MAX_INSIDE_OTHERS)) await linkInside(containerReportId, await insertLinked(x));
+      insideId = containerReportId;
     }
 
     const extraUnits = itemR.rows[0].multi_unit ? units.slice(0, itemR.rows[0].max_units - 1) : [];
     const linked = [
       ...extraUnits.map((answers) => ({ item_id, item_answers: answers })),
-      ...nearby.slice(0, MAX_LINKED),
+      ...nearby.slice(0, itemR.rows[0].nearby_max),
     ];
     for (const n of linked) {
-      const nearbyReportId = await insertReport(n.item_id, n.item_answers || []);
+      const nearbyReportId = await insertLinked(n);
       const [a, b] = [mainReportId, nearbyReportId].sort((x, y) => x - y);
       await client.query(
         `INSERT INTO report_nearby_links (report_id_a, report_id_b) VALUES ($1,$2)
@@ -177,7 +180,7 @@ router.get("/reports", asyncHandler(async (req, res) => {
   if (main_id) clauses.push(`cs.main_id = ${p(main_id)}`);
   if (date_from) clauses.push(`r.created_at >= ${p(date_from)}`);
   if (date_to) clauses.push(`r.created_at <= ${p(date_to)}`);
-  if (q) clauses.push(`(r.free_text ILIKE ${p("%" + q + "%")} OR i.name ILIKE ${p("%" + q + "%")} OR r.other_item_text ILIKE ${p("%" + q + "%")})`);
+  if (q) clauses.push(`(r.free_text ILIKE ${p("%" + q + "%")} OR r.id_text ILIKE ${p("%" + q + "%")} OR i.name ILIKE ${p("%" + q + "%")} OR r.other_item_text ILIKE ${p("%" + q + "%")})`);
   if (region) clauses.push(`EXISTS (SELECT 1 FROM report_attribute_values rav
      JOIN attributes a ON a.id = rav.attribute_id JOIN attribute_values av ON av.id = rav.value_id
      WHERE rav.report_id = r.id AND a.name = 'אזור ארץ' AND av.value = ${p(region)})`);

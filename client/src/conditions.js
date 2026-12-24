@@ -2,7 +2,7 @@
 // Which of `attrs` are showing, given the answers so far: a hidden question's answers don't count,
 // so a question that depends on a hidden one is hidden too (worked out until nothing changes).
 
-function pickedIn(answer) {
+export function pickedIn(answer) {
   const ids = new Set(answer?.value_ids || []);
   if (answer?.value_id != null) ids.add(answer.value_id);
   return ids;

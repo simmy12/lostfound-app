@@ -1,7 +1,7 @@
 const express = require("express");
 const pool = require("../db/pool");
 const asyncHandler = require("../lib/asyncHandler");
-const { attachValues } = require("../lib/questions");
+const { attachValues, QUESTION_COLUMNS } = require("../lib/questions");
 const { writeBackup } = require("../lib/backup");
 const { allowedTargets, prune, cleanConditions } = require("../lib/conditions");
 const crypto = require("crypto");
@@ -85,12 +85,17 @@ async function askNameWhereNeeded(db, attributeId) {
 // "city" isn't a stored type: it's a free-text question marked is_city (city list, autocomplete),
 // with max_select = how many cities may be given (1–3)
 const cityMax = (n) => Math.min(3, Math.max(1, Number(n) || 1));
+// likewise "select" is a single choice marked is_dropdown, and "busline" a text question marked is_busline
+const storedType = (t) => ({
+  input_type: t === "city" || t === "busline" ? "text" : t === "select" ? "single" : t,
+  is_city: t === "city", is_dropdown: t === "select", is_busline: t === "busline",
+});
 
 async function createAttribute(db, { name, input_type, scope, values, max_select = 2 }) {
-  const isCity = input_type === "city";
+  const t = storedType(input_type);
   const r = await db.query(
-    `INSERT INTO attributes (name, input_type, scope, max_select, is_city) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-    [name, isCity ? "text" : input_type, scope, isCity ? cityMax(max_select) : max_select, isCity]
+    `INSERT INTO attributes (name, input_type, scope, max_select, is_city, is_dropdown, is_busline) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [name, t.input_type, scope, t.is_city ? cityMax(max_select) : max_select, t.is_city, t.is_dropdown, t.is_busline]
   );
   const id = r.rows[0].id;
   const clean = values.filter((v) => !isOtherText(v));
@@ -114,14 +119,15 @@ async function linkToItem(db, attributeId, itemId) {
 // answers in order, each with its follow-up ("מבקש פירוט") settings
 async function copyAttribute(db, sourceId, parentValueId = null) {
   const a = await db.query(
-    `SELECT name, input_type, max_select, is_city, sort_alpha, other_position, followup_order, followup_required, followup_allow_other, followup_weight
+    `SELECT name, input_type, max_select, is_city, is_dropdown, is_busline, hint, sort_alpha, other_position, followup_order, followup_required, followup_allow_other, followup_weight
      FROM attributes WHERE id = $1`,
     [sourceId]
   );
   if (!a.rows.length) return null;
   const src = a.rows[0];
   const id = await createAttribute(db, { ...src, scope: "item", values: [] });
-  await db.query(`UPDATE attributes SET is_city = $1, sort_alpha = $2, other_position = $3 WHERE id = $4`, [src.is_city, src.sort_alpha, src.other_position, id]);
+  await db.query(`UPDATE attributes SET is_city = $1, sort_alpha = $2, other_position = $3, is_dropdown = $5, is_busline = $6, hint = $7 WHERE id = $4`,
+    [src.is_city, src.sort_alpha, src.other_position, id, src.is_dropdown, src.is_busline, src.hint]);
   if (parentValueId) {
     await db.query(
       `UPDATE attributes SET parent_value_id = $1, followup_order = $2, followup_required = $3, followup_allow_other = $4, followup_weight = $5
@@ -130,8 +136,8 @@ async function copyAttribute(db, sourceId, parentValueId = null) {
     );
   }
   const copied = await db.query(
-    `INSERT INTO attribute_values (attribute_id, value, display_order, detail_kind, detail_prompt, pin)
-     SELECT $1, value, display_order, detail_kind, detail_prompt, pin
+    `INSERT INTO attribute_values (attribute_id, value, display_order, detail_kind, detail_prompt, detail_required, pin)
+     SELECT $1, value, display_order, detail_kind, detail_prompt, detail_required, pin
      FROM attribute_values WHERE attribute_id = $2 AND NOT hidden
      RETURNING id, value`,
     [id, sourceId]
@@ -238,22 +244,23 @@ router.post("/admin/attributes/:id/items", asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// all the questions of an item (or just attribute_ids), onto another item; resolves the count
+async function copyQuestions(db, fromItemId, toItemId, attributeIds) {
+  const src = await db.query(`SELECT attribute_id FROM item_attributes WHERE item_id = $1 ORDER BY display_order`, [fromItemId]);
+  const ids = src.rows.map((r) => r.attribute_id).filter((id) => !attributeIds || attributeIds.includes(id));
+  const pairs = [];
+  for (const id of ids) pairs.push([id, await copyQuestionToItem(db, id, toItemId, fromItemId)]);
+  await copyConditions(db, Number(fromItemId), Number(toItemId), pairs.filter((p) => p[1]));
+  return ids.length;
+}
+
 // copy questions from another item onto this one, everything included (answers and their order,
 // follow-ups, type, max picks, required, "אחר", weight) — all of them, or just attribute_ids
 router.post("/admin/items/:id/copy-questions", asyncHandler(async (req, res) => {
   const { from_item_id, attribute_ids } = req.body;
   if (!from_item_id) return res.status(400).json({ error: "from_item_id is required" });
-  const src = await pool.query(
-    `SELECT attribute_id FROM item_attributes WHERE item_id = $1 ORDER BY display_order`,
-    [from_item_id]
-  );
-  const ids = src.rows.map((r) => r.attribute_id).filter((id) => !attribute_ids || attribute_ids.includes(id));
-  await inTransaction(async (db) => {
-    const pairs = [];
-    for (const id of ids) pairs.push([id, await copyQuestionToItem(db, id, req.params.id, from_item_id)]);
-    await copyConditions(db, Number(from_item_id), Number(req.params.id), pairs.filter((p) => p[1]));
-  });
-  res.json({ ok: true, count: ids.length });
+  const count = await inTransaction((db) => copyQuestions(db, from_item_id, req.params.id, attribute_ids));
+  res.json({ ok: true, count });
 }));
 
 router.put("/admin/items/:id/question-order", asyncHandler(async (req, res) => {
@@ -340,7 +347,7 @@ router.post("/admin/attributes/:attributeId/values/copy", asyncHandler(async (re
   res.json({ ok: true, count: r.rowCount });
 }));
 
-const INPUT_TYPES = ["single", "multi", "text", "number", "date", "city"];
+const INPUT_TYPES = ["single", "select", "multi", "text", "number", "date", "city", "busline"];
 
 router.put("/admin/attributes/:id/type", asyncHandler(async (req, res) => {
   const { input_type, max_select } = req.body;
@@ -349,10 +356,23 @@ router.put("/admin/attributes/:id/type", asyncHandler(async (req, res) => {
   if (input_type === "multi" && !(Number.isInteger(max) && max >= 2)) {
     return res.status(400).json({ error: "max_select must be a whole number of at least 2" });
   }
-  const isCity = input_type === "city";
+  const t = storedType(input_type);
   const r = await pool.query(
-    `UPDATE attributes SET input_type = $1, max_select = COALESCE($2, max_select), is_city = $4 WHERE id = $3 RETURNING id`,
-    [isCity ? "text" : input_type, input_type === "multi" ? max : isCity ? cityMax(max_select) : null, req.params.id, isCity]
+    `UPDATE attributes SET input_type = $1, max_select = COALESCE($2, max_select), is_city = $4, is_dropdown = $5, is_busline = $6 WHERE id = $3 RETURNING id`,
+    [t.input_type, input_type === "multi" ? max : t.is_city ? cityMax(max_select) : null, req.params.id, t.is_city, t.is_dropdown, t.is_busline]
+  );
+  if (!r.rows.length) return res.status(404).json({ error: "not found" });
+  res.json({ ok: true });
+}));
+
+// the small explanation under a question ("" removes it), and for a bus line question the question
+// that asks for the company (line_of; null = no suggestions)
+router.put("/admin/attributes/:id/details", asyncHandler(async (req, res) => {
+  const { hint, line_of } = req.body;
+  const r = await pool.query(
+    `UPDATE attributes SET hint = CASE WHEN $1::boolean THEN NULLIF($2, '') ELSE hint END,
+       line_of = CASE WHEN $3::boolean THEN $4::int ELSE line_of END WHERE id = $5 RETURNING id`,
+    [hint !== undefined, String(hint || "").trim(), line_of !== undefined, Number(line_of) || null, req.params.id]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
   res.json({ ok: true });
@@ -437,7 +457,8 @@ router.post("/admin/attribute-values/:id/followups", asyncHandler(async (req, re
     const newId = await createAttribute(db, { name: name.trim(), input_type, scope: v.rows[0].scope, values, max_select });
     await db.query(
       `UPDATE attributes SET parent_value_id = $1,
-         followup_order = (SELECT COALESCE(MAX(followup_order) + 1, 0) FROM attributes WHERE parent_value_id = $1)
+         followup_order = (SELECT COALESCE(MAX(f.followup_order) + 1, 0) FROM attributes f WHERE f.parent_value_id IN (
+           SELECT sib.id FROM attribute_values sib JOIN attribute_values me ON me.attribute_id = sib.attribute_id WHERE me.id = $1))
        WHERE id = $2`,
       [req.params.id, newId]
     );
@@ -453,6 +474,23 @@ router.put("/admin/attributes/:id/followup-settings", asyncHandler(async (req, r
        followup_allow_other = COALESCE($2, followup_allow_other), followup_weight = COALESCE($3, followup_weight)
      WHERE id = $4 AND parent_value_id IS NOT NULL`,
     [required, allow_other, weight, req.params.id]
+  );
+  // show it for another answer of the same question
+  if (req.body.parent_value_id) await pool.query(
+    `UPDATE attributes f SET parent_value_id = n.id FROM attribute_values o, attribute_values n
+     WHERE f.id = $1 AND o.id = f.parent_value_id AND n.id = $2 AND n.attribute_id = o.attribute_id`,
+    [req.params.id, req.body.parent_value_id]
+  );
+  res.json({ ok: true });
+}));
+
+router.put("/admin/followups-order", asyncHandler(async (req, res) => {
+  const { attribute_ids } = req.body;
+  if (!Array.isArray(attribute_ids)) return res.status(400).json({ error: "attribute_ids is required" });
+  await pool.query(
+    `UPDATE attributes a SET followup_order = o.pos
+     FROM unnest($1::int[]) WITH ORDINALITY AS o(id, pos) WHERE a.id = o.id AND a.parent_value_id IS NOT NULL`,
+    [attribute_ids]
   );
   res.json({ ok: true });
 }));
@@ -524,7 +562,18 @@ router.put("/admin/ui-texts/:key", asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// one of the form's settings (order of its parts etc.); the keys and defaults are in client/src/settings.js
+router.put("/admin/settings/:key", asyncHandler(async (req, res) => {
+  if (req.body.value == null) return res.status(400).json({ error: "value is required" });
+  await pool.query(
+    `INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = $2::jsonb`,
+    [req.params.key, JSON.stringify(req.body.value)]
+  );
+  res.json({ ok: true });
+}));
+
 // ---- the "פרטי קשר" section: admin-defined fields ----
+const cleanList = (list) => [...new Set((Array.isArray(list) ? list : []).map((x) => String(x).trim()).filter(Boolean))];
 const CONTACT_TYPES = ["text", "tel", "email"];
 
 router.get("/admin/contact-fields", asyncHandler(async (req, res) => {
@@ -537,9 +586,9 @@ router.post("/admin/contact-fields", asyncHandler(async (req, res) => {
   const type = CONTACT_TYPES.includes(req.body.field_type) ? req.body.field_type : "text";
   if (!label) return res.status(400).json({ error: "label is required" });
   const r = await pool.query(
-    `INSERT INTO contact_fields (label, field_type, display_order)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(display_order) + 1, 0) FROM contact_fields)) RETURNING id`,
-    [label, type]
+    `INSERT INTO contact_fields (label, field_type, options, display_order)
+     VALUES ($1, $2, $3::text[], (SELECT COALESCE(MAX(display_order) + 1, 0) FROM contact_fields)) RETURNING id`,
+    [label, type, cleanList(req.body.options)]
   );
   res.status(201).json(r.rows[0]);
 }));
@@ -551,8 +600,8 @@ router.put("/admin/contact-fields/:id", asyncHandler(async (req, res) => {
   const type = CONTACT_TYPES.includes(req.body.field_type) ? req.body.field_type : null;
   await pool.query(
     `UPDATE contact_fields SET label = COALESCE($1, label), field_type = COALESCE($2, field_type),
-       required = COALESCE($3, required), active = COALESCE($4, active) WHERE id = $5`,
-    [label, type, required, active, req.params.id]
+       required = COALESCE($3, required), active = COALESCE($4, active), options = COALESCE($6::text[], options) WHERE id = $5`,
+    [label, type, required, active, req.params.id, req.body.options ? cleanList(req.body.options) : null]
   );
   res.json({ ok: true });
 }));
@@ -618,6 +667,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
   const r = await pool.query(
     `SELECT i.id, i.name, i.sub_id, i.can_be_contained, i.can_have_nearby, i.can_contain_items, i.is_common_container,
             i.is_hidden, i.multi_unit, i.max_units, i.units_prompt, i.units_hint, i.units_extras,
+            i.aliases, i.parent_item_id, i.ask_id, i.contents_max, i.nearby_max,
             cs.name AS sub_name, cm.id AS main_id, cm.name AS main_name
      FROM items i JOIN categories_sub cs ON cs.id = i.sub_id JOIN categories_main cm ON cm.id = cs.main_id
      ORDER BY cm.display_order, (cm.name = 'אחר'), cm.name, cs.display_order, (cs.name = 'אחר'), cs.name, i.display_order, (i.name = 'אחר'), i.name`
@@ -628,7 +678,7 @@ router.get("/admin/items", asyncHandler(async (req, res) => {
 // one item's questions for the admin editor — like the public endpoint, plus allow_other
 router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
+    `SELECT ${QUESTION_COLUMNS}, ia.display_order, ia.weight, ia.required, ia.allow_other, ia.conditions
      FROM item_attributes ia JOIN attributes a ON a.id = ia.attribute_id
      WHERE ia.item_id = $1 ORDER BY ia.display_order`,
     [req.params.itemId]
@@ -638,7 +688,7 @@ router.get("/admin/items/:itemId/attributes", asyncHandler(async (req, res) => {
 
 router.get("/admin/universal-attributes", asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT a.id, a.name, a.input_type, a.max_select, a.is_city, a.sort_alpha, a.other_position, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.conditions
+    `SELECT ${QUESTION_COLUMNS}, ua.weight, ua.display_order, ua.required, ua.allow_other, ua.conditions
      FROM universal_attributes ua JOIN attributes a ON a.id = ua.attribute_id
      ORDER BY ua.display_order`
   );
@@ -691,12 +741,104 @@ router.put("/admin/items/:id/category", asyncHandler(async (req, res) => {
     const it = (await db.query(`SELECT sub_id FROM items WHERE id = $1`, [req.params.id])).rows[0];
     if (it && it.sub_id !== Number(sub_id)) {
       const pos = await placeAtEnd(db, "items", sub_id);
-      await db.query(`UPDATE items SET sub_id = $1, display_order = $2 WHERE id = $3`, [sub_id, pos, req.params.id]);
+      // its sub-items come along; it leaves the item it was under, if any
+      await db.query(`UPDATE items SET sub_id = $1, display_order = $2, parent_item_id = NULL WHERE id = $3`, [sub_id, pos, req.params.id]);
+      await db.query(
+        `WITH RECURSIVE under AS (
+           SELECT id FROM items WHERE parent_item_id = $2 UNION SELECT i.id FROM items i JOIN under u ON i.parent_item_id = u.id
+         ) UPDATE items SET sub_id = $1, display_order = $3 WHERE id IN (SELECT id FROM under)`,
+        [sub_id, req.params.id, pos]
+      );
     }
     return !!it;
   });
   if (!found) return res.status(404).json({ error: "not found" });
   res.json({ ok: true });
+}));
+
+const taken = (e) => e.code === "23505"; // the name is already in use
+const NO_CATEGORY = "ללא קטגוריה"; // where the items of a deleted category wait
+
+// a new main category (just before a closing "אחר"). It starts with one sub-category of the same name,
+// because every item belongs to a sub-category
+async function createMain(db, name) {
+  const last = (await db.query(`SELECT id, name, display_order FROM categories_main ORDER BY display_order DESC, id DESC LIMIT 1`)).rows[0];
+  const beforeOther = last?.name.startsWith("אחר");
+  if (beforeOther) await db.query(`UPDATE categories_main SET display_order = display_order + 1 WHERE id = $1`, [last.id]);
+  const pos = last ? last.display_order + (beforeOther ? 0 : 1) : 1;
+  const { id } = (await db.query(`INSERT INTO categories_main (name, display_order) VALUES ($1, $2) RETURNING id`, [name, pos])).rows[0];
+  await db.query(`INSERT INTO categories_sub (main_id, name, display_order) VALUES ($1, $2, 1)`, [id, name]);
+  return id;
+}
+
+router.post("/admin/categories", asyncHandler(async (req, res) => {
+  const name = (req.body.name || "").trim();
+  if (!name) return res.status(400).json({ error: "name is required" });
+  try {
+    res.status(201).json({ id: await inTransaction((db) => createMain(db, name)) });
+  } catch (e) {
+    if (taken(e)) return res.status(409).json({ error: "name taken" });
+    throw e;
+  }
+}));
+
+// rename a main category (and its only sub-category, when both had the same name) or a sub-category
+router.put("/admin/categories/:id/name", asyncHandler(async (req, res) => {
+  const name = (req.body.name || "").trim();
+  if (!name) return res.status(400).json({ error: "name is required" });
+  try {
+    await inTransaction(async (db) => {
+      await db.query(
+        `UPDATE categories_sub s SET name = $1 FROM categories_main m
+         WHERE m.id = $2 AND s.main_id = m.id AND s.name = m.name
+           AND (SELECT COUNT(*) FROM categories_sub WHERE main_id = m.id) = 1`,
+        [name, req.params.id]
+      );
+      await db.query(`UPDATE categories_main SET name = $1 WHERE id = $2`, [name, req.params.id]);
+    });
+  } catch (e) {
+    if (taken(e)) return res.status(409).json({ error: "name taken" });
+    throw e;
+  }
+  res.json({ ok: true });
+}));
+
+router.put("/admin/subcategories/:id/name", asyncHandler(async (req, res) => {
+  const name = (req.body.name || "").trim();
+  if (!name) return res.status(400).json({ error: "name is required" });
+  try {
+    await pool.query(`UPDATE categories_sub SET name = $1 WHERE id = $2`, [name, req.params.id]);
+  } catch (e) {
+    if (taken(e)) return res.status(409).json({ error: "name taken" });
+    throw e;
+  }
+  res.json({ ok: true });
+}));
+
+// delete a main category. Its items (hidden ones too) are kept: they move to "ללא קטגוריה"
+router.post("/admin/categories/:id/delete", asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  const done = await inTransaction(async (db) => {
+    const cat = (await db.query(`SELECT name FROM categories_main WHERE id = $1`, [id])).rows[0];
+    if (!cat) return 404;
+    const items = (await db.query(
+      `SELECT i.id FROM items i JOIN categories_sub s ON s.id = i.sub_id WHERE s.main_id = $1 ORDER BY s.display_order, i.display_order, i.id`, [id]
+    )).rows.map((r) => r.id);
+    if (items.length) {
+      if (cat.name === NO_CATEGORY) return 409;
+      const main = (await db.query(`SELECT id FROM categories_main WHERE name = $1`, [NO_CATEGORY])).rows[0]?.id ?? await createMain(db, NO_CATEGORY);
+      const sub = (await db.query(`SELECT id FROM categories_sub WHERE main_id = $1 ORDER BY id LIMIT 1`, [main])).rows[0].id;
+      await db.query(
+        `UPDATE items i SET sub_id = $1, display_order = o.pos + (SELECT COALESCE(MAX(display_order), 0) FROM items WHERE sub_id = $1)
+         FROM unnest($2::int[]) WITH ORDINALITY AS o(id, pos) WHERE i.id = o.id`,
+        [sub, items]
+      );
+    }
+    await db.query(`DELETE FROM categories_sub WHERE main_id = $1`, [id]);
+    await db.query(`DELETE FROM categories_main WHERE id = $1`, [id]);
+    return 200;
+  });
+  res.status(done).json(done === 200 ? { ok: true } : { error: done === 404 ? "not found" : "category has items" });
 }));
 
 // add a new sub-category under an existing main category: at the end, or just before "אחר" when that's last
@@ -717,20 +859,45 @@ router.post("/admin/categories/:mainId/subs", asyncHandler(async (req, res) => {
   res.status(201).json(created || {});
 }));
 
-// add a brand-new item directly to the catalog, without waiting for a citizen's "אחר" report
+// add a brand-new item directly to the catalog: in a sub-category (sub_id), or under another item
+// (parent_item_id), which it starts as a copy of: same category, settings and questions
 router.post("/admin/items", asyncHandler(async (req, res) => {
-  const { sub_id, name, can_be_contained = true, can_have_nearby = true, can_contain_items = false } = req.body;
-  if (!sub_id || !name) return res.status(400).json({ error: "sub_id and name are required" });
+  const { sub_id, parent_item_id, can_be_contained = true, can_have_nearby = true, can_contain_items = false } = req.body;
+  const name = (req.body.name || "").trim();
+  if ((!sub_id && !parent_item_id) || !name) return res.status(400).json({ error: "sub_id or parent_item_id, and name are required" });
   const newItemId = await inTransaction(async (db) => {
     const { id } = (await db.query(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM items`)).rows[0];
+    if (!parent_item_id) {
+      await db.query(
+        `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, display_order)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, await placeAtEnd(db, "items", sub_id)]
+      );
+      return id;
+    }
+    const parent = (await db.query(`SELECT id, sub_id FROM items WHERE id = $1`, [parent_item_id])).rows[0];
+    if (!parent) return null;
     await db.query(
-      `INSERT INTO items (id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, display_order)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [id, sub_id, name, can_be_contained, can_have_nearby, can_contain_items, await placeAtEnd(db, "items", sub_id)]
+      `INSERT INTO items (id, sub_id, name, parent_item_id, display_order, can_be_contained, can_have_nearby, can_contain_items,
+                          multi_unit, max_units, units_prompt, units_hint, units_extras, ask_id, contents_max, nearby_max)
+       SELECT $1, sub_id, $2, id, $3, can_be_contained, can_have_nearby, can_contain_items,
+              multi_unit, max_units, units_prompt, units_hint, units_extras, ask_id, contents_max, nearby_max
+       FROM items WHERE id = $4`,
+      [id, name, await placeAtEnd(db, "items", parent.sub_id), parent.id]
     );
+    await copyQuestions(db, parent.id, id);
     return id;
   });
+  if (!newItemId) return res.status(404).json({ error: "parent item not found" });
   res.status(201).json({ id: newItemId });
+}));
+
+// the item's other names, in order (all of them at once)
+router.put("/admin/items/:id/aliases", asyncHandler(async (req, res) => {
+  const aliases = cleanList(req.body.aliases);
+  const r = await pool.query(`UPDATE items SET aliases = $1::text[] WHERE id = $2 RETURNING id`, [aliases, req.params.id]);
+  if (!r.rows.length) return res.status(404).json({ error: "not found" });
+  res.json({ aliases });
 }));
 
 router.put("/admin/items/:id/name", asyncHandler(async (req, res) => {
@@ -805,6 +972,7 @@ router.put("/admin/items/:id/flags", asyncHandler(async (req, res) => {
   const unitsExtras = Array.isArray(req.body.units_extras)
     ? [...new Set(req.body.units_extras.map((x) => String(x).trim()).filter(Boolean))].slice(0, 10)
     : null;
+  const count = (v) => (v == null ? null : Math.max(1, Math.min(20, Number(v) || 1)));
   const maxUnits = req.body.max_units == null ? null : Math.max(2, Math.min(20, Number(req.body.max_units) || 2));
   const r = await pool.query(
     `UPDATE items SET
@@ -820,9 +988,13 @@ router.put("/admin/items/:id/flags", asyncHandler(async (req, res) => {
        max_units           = COALESCE($7, max_units),
        units_prompt        = CASE WHEN $8::boolean THEN NULLIF($9, '') ELSE units_prompt END,
        units_hint          = CASE WHEN $10::boolean THEN NULLIF($11, '') ELSE units_hint END,
-       units_extras        = COALESCE($12::text[], units_extras)
-     WHERE id = $5 RETURNING id, can_be_contained, can_have_nearby, can_contain_items, is_common_container, multi_unit, max_units, units_prompt, units_hint, units_extras`,
-    [can_be_contained, can_have_nearby, can_contain_items, is_common_container, req.params.id, multi_unit, maxUnits, unitsPrompt !== undefined, unitsPrompt ?? null, unitsHint !== undefined, unitsHint ?? null, unitsExtras]
+       units_extras        = COALESCE($12::text[], units_extras),
+       ask_id              = COALESCE($13, ask_id),
+       contents_max        = COALESCE($14, contents_max),
+       nearby_max          = COALESCE($15, nearby_max)
+     WHERE id = $5 RETURNING id, can_be_contained, can_have_nearby, can_contain_items, is_common_container, multi_unit, max_units, units_prompt, units_hint, units_extras, ask_id, contents_max, nearby_max`,
+    [can_be_contained, can_have_nearby, can_contain_items, is_common_container, req.params.id, multi_unit, maxUnits, unitsPrompt !== undefined, unitsPrompt ?? null, unitsHint !== undefined, unitsHint ?? null, unitsExtras,
+      req.body.ask_id, count(req.body.contents_max), count(req.body.nearby_max)]
   );
   if (!r.rows.length) return res.status(404).json({ error: "not found" });
   res.json(r.rows[0]);
