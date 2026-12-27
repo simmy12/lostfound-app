@@ -138,48 +138,33 @@ function ConditionsEditor({ attr, candidates, onSave, compact }) {
   );
 }
 
+// The question an answer opens when it is picked (the "פירוט" badge): its text and whether it must be
+// answered. The kind stays as it is: a few answers ask for letters, one box each.
 function DetailSettings({ v, onSave, onClose }) {
-  const [on, setOn] = useState(!!v.detail_kind);
   const [prompt, setPrompt] = useState(v.detail_prompt || "");
-  const [letters, setLetters] = useState(v.detail_kind === "letters_or_text");
   const [required, setRequired] = useState(v.detail_required !== false);
-  const missing = on && !prompt.trim();
+  const missing = !prompt.trim();
+  async function remove() {
+    if (await ask(`האם אתה בטוח שברצונך למחוק את השאלה שנפתחת בתשובה "${v.value}"?`, { note: "התשובה עצמה תישאר." })) onSave(null);
+  }
   return (
     <div className="detail-settings">
-      <div style={{ fontWeight: 700, marginBottom: 8 }}>שדה תיאור לתשובה "{v.value}"</div>
-      <label className="detail-check">
-        <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} />
-        כשהמשתמש בוחר בתשובה הזו — לפתוח לו שדה טקסט לתיאור
-      </label>
-      {on && (
-        <>
-          <label style={{ marginTop: 8 }}>הטקסט שהמשתמש יראה מעל השדה</label>
-          <input
-            type="text"
-            className={missing ? "input-err" : undefined}
-            placeholder='למשל: "נא לתאר את התליון"'
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-          <label className="detail-check" style={{ marginTop: 8 }}>
-            <input type="checkbox" checked={letters} onChange={(e) => setLetters(e.target.checked)} />
-            במקום שדה טקסט: לשאול "אותיות או שם?" (תיבה לכל אות, עד 5)
-          </label>
-          <label className="detail-check" style={{ marginTop: 8 }}>
-            <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} />
-            חובה למלא (המשתמש לא יוכל להמשיך בלי למלא)
-          </label>
-        </>
-      )}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+        <b>מה לשאול כשבוחרים "{v.value}"?</b>
+        <TrashButton label="מחיקת השאלה הזו" onClick={remove} />
+      </div>
+      <input
+        type="text" className={missing ? "input-err" : undefined} aria-label="השאלה למדווח" placeholder="השאלה למדווח"
+        value={prompt} onChange={(e) => setPrompt(e.target.value)}
+      />
+      <div style={{ marginTop: 8 }}><Check checked={required} onChange={setRequired}>שאלת חובה</Check></div>
       <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
-        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(on ? (letters ? "letters_or_text" : "text") : null, prompt.trim(), required)}>שמור</button>
+        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(v.detail_kind, prompt.trim(), required)}>שמור</button>
         <button className="btn btn-sm" onClick={onClose}>ביטול</button>
-        {missing && <span className="err-text" style={{ fontSize: 12, alignSelf: "center" }}>יש לכתוב את הטקסט שהמשתמש יראה</span>}
       </div>
     </div>
   );
 }
-
 
 // where a question belongs decides how its settings are saved
 function saverOf(attr, itemId) {
