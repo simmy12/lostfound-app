@@ -200,7 +200,9 @@ export default function CitizenWizard({ repMode = false, preview = false }) {
   }));
   const insideNow = insideState(inside, item, settings.inside_detail);
   const contentsNow = item?.can_contain_items ? listState(contents, item.contents_max, settings.describe_up_to) : { missing: false, value: [] };
-  const nearbyNow = item?.can_have_nearby ? listState(nearby, item.nearby_max) : { missing: false, value: [] };
+  // what lay next to the item is asked only when the item wasn't inside something: after a "no", or when that isn't asked
+  const askNearby = !!item?.can_have_nearby && (!item.can_be_contained || inside.layers[0]?.yes === false);
+  const nearbyNow = askNearby ? listState(nearby, item.nearby_max) : { missing: false, value: [] };
   const contactValue = (f) => (f.column_name ? contact[f.column_name] : contactExtra[f.id]) || "";
 
   const steps = settings.group_order.flatMap((g) => (g === "item" ? ["item", "details"] : [g]));
@@ -328,7 +330,7 @@ export default function CitizenWizard({ repMode = false, preview = false }) {
         note={settings.describe_up_to ? `אם יש עד ${settings.describe_up_to} פריטים, נבקש לתאר כל אחד מהם.` : ""}
       />
     ),
-    near: () => item.can_have_nearby && (
+    near: () => askNearby && (
       <ListBlock
         list={nearby} setList={setNearby} categories={categories} max={item.nearby_max}
         prompt={text("nearby_prompt", names)} title={(i) => text("nearby_title", { ...names, מספר: i + 1 })}
