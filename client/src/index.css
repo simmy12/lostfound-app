@@ -429,6 +429,8 @@ input[type=text].inline-edit.title{height:44px;font-size:24px;font-weight:700}
 .answers-head{display:flex;align-items:center;gap:4px;font-weight:600}
 .answers-foot{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
 button.detail-badge{cursor:pointer}
+button.detail-badge.add{color:var(--text2);background:none;border-style:dashed;font-weight:400}
+button.detail-badge.add:hover{color:var(--pr)}
 /* ---- fields ---- */
 .fld{display:flex;flex-direction:column;gap:6px;min-width:0}
 .fld>label{margin:0;color:var(--text2)}

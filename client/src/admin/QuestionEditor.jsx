@@ -139,7 +139,8 @@ function ConditionsEditor({ attr, candidates, onSave, compact }) {
 }
 
 // The question an answer opens when it is picked (the "פירוט" badge): its text and whether it must be
-// answered. The kind stays as it is: a few answers ask for letters, one box each.
+// answered. "+ פירוט" opens it for an answer that has none yet. An existing kind stays as it is: a few
+// answers ask for letters, one box each.
 function DetailSettings({ v, onSave, onClose }) {
   const [prompt, setPrompt] = useState(v.detail_prompt || "");
   const [required, setRequired] = useState(v.detail_required !== false);
@@ -151,15 +152,15 @@ function DetailSettings({ v, onSave, onClose }) {
     <div className="detail-settings">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
         <b>מה לשאול כשבוחרים "{v.value}"?</b>
-        <TrashButton label="מחיקת השאלה הזו" onClick={remove} />
+        {v.detail_kind && <TrashButton label="מחיקת השאלה הזו" onClick={remove} />}
       </div>
       <input
-        type="text" className={missing ? "input-err" : undefined} aria-label="השאלה למדווח" placeholder="השאלה למדווח"
+        type="text" autoFocus={!v.detail_kind} className={missing && v.detail_kind ? "input-err" : undefined} aria-label="השאלה למדווח" placeholder='השאלה למדווח, למשל "מה השם?"'
         value={prompt} onChange={(e) => setPrompt(e.target.value)}
       />
       <div style={{ marginTop: 8 }}><Check checked={required} onChange={setRequired}>שאלת חובה</Check></div>
       <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
-        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(v.detail_kind, prompt.trim(), required)}>שמור</button>
+        <button className="btn btn-sm btn-pr" disabled={missing} onClick={() => onSave(v.detail_kind || "text", prompt.trim(), required)}>שמור</button>
         <button className="btn btn-sm" onClick={onClose}>ביטול</button>
       </div>
     </div>
@@ -421,6 +422,7 @@ function Answers({ attr, items, change, city }) {
             {v.detail_kind && <button type="button" className="detail-badge" title={"פותח שדה: " + (v.detail_prompt || "")} onClick={() => setDetailId(v.id)}>פירוט</button>}
             {!marked && (
               <>
+                {!city && !v.detail_kind && <button type="button" className="detail-badge add" title="לשאול את המדווח שאלה נוספת כשבוחרים בתשובה הזו" aria-label={`הוספת פירוט ל${v.value}`} onClick={() => setDetailId(v.id)}>+ פירוט</button>}
                 {attr.sort_alpha && <button type="button" className="aic" title="מקום קבוע: בסוף, בהתחלה או לפי א-ב" onClick={() => change(api.adminSetValuePin(v.id, NEXT_PIN[v.pin || ""]))}>📌</button>}
                 <button type="button" className="aic" title="עריכה" aria-label={`עריכת ${v.value}`} onClick={() => setEditing(v.id)}>✎</button>
                 {!city && <button type="button" className={"aic" + (v.followups?.length ? " has" : "")} title={"הוספת תת שאלה לתשובה הזו" + (v.followups?.length ? ` (יש ${v.followups.length})` : "")} aria-label={`הוספת תת שאלה ל${v.value}`} onClick={() => addSub(v)}>?</button>}

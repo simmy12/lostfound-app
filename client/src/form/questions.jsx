@@ -307,7 +307,7 @@ function CityField({ attr, value, onChange }) {
 
 // value shapes stored in an `answers` map (attribute_id -> value):
 //   choice:           { attribute_id, value_ids: [...] (max maxPicks), isOther?, free_text?, details?: {valueId: detail} }
-//   strict yes/no:    { attribute_id, value_id? , isOther?, free_text? }
+//   strict yes/no:    { attribute_id, value_id?, details? }
 //   text/number/date: { attribute_id, free_text }  (date also: calendar — "gregorian" | "hebrew")
 //   city:             { attribute_id, cities: [...], free_text: cities joined (for display/required checks) }
 // all: the whole answers map, so a follow-up (a question of its own) and a question that depends on
@@ -403,12 +403,15 @@ function AttributeField({ attr, value, onChange }) {
               key={v.id}
               type="button"
               className={"opt-btn" + (value?.value_id === v.id ? " sel" : "")}
-              onClick={() => onChange({ attribute_id: attr.id, value_id: v.id })}
+              onClick={() => onChange({ attribute_id: attr.id, value_id: v.id, details: value?.details })}
             >
               {v.value}
             </button>
           ))}
         </div>
+        {attr.values.filter((v) => v.detail_kind && v.id === value?.value_id).map((v) => (
+          <DetailField key={v.id} v={v} detail={value.details?.[v.id]} onChange={(d) => onChange({ ...value, details: { ...(value.details || {}), [v.id]: d } })} />
+        ))}
         <Followups values={attr.values} pickedIds={value?.value_id != null ? [value.value_id] : []} />
       </div>
     );
@@ -544,7 +547,7 @@ function flattenAnswers(answers) {
     } else if (a.isOther) {
       if (a.free_text) out.push({ attribute_id: a.attribute_id, free_text: a.free_text });
     } else if (a.value_id != null) {
-      out.push({ attribute_id: a.attribute_id, value_id: a.value_id });
+      out.push({ attribute_id: a.attribute_id, value_id: a.value_id, free_text: detailText(a.details?.[a.value_id]) || undefined });
     } else if (a.free_text) {
       out.push({ attribute_id: a.attribute_id, free_text: a.free_text });
     }
